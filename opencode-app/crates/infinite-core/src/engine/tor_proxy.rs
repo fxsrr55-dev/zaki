@@ -484,7 +484,8 @@ pub(super) async fn pick_proxy() -> Value {
         unburn_list(&own);
     }
     let mut tried = HashSet::new();
-    for _ in 0..3 {
+    // A round that only finds an already-used exit is cheap, so allow more of them than real failures.
+    for _ in 0..8 {
         let s = load_saved();
         let mode_known = st().lock().ok().and_then(|g| g.known.get(&s.mode).cloned());
         let hot = || {
@@ -537,6 +538,19 @@ pub(super) async fn pick_proxy() -> Value {
             }
             continue;
         };
+        // Used IPs holds exit addresses, while the pool and the lists are filtered by the proxy's
+        // own address. A proxy that exits from a used IP passed every filter and came back each
+        // round; burning its own address too keeps the next refill from probing it again.
+        if is_burned(&ip) || mode_known.as_deref() == Some(ip.as_str()) {
+            tried.insert(p.clone());
+            if let Ok(mut g) = st().lock() {
+                g.pool.remove(&p);
+            }
+            if own.is_empty() {
+                super::burn_ip(Some(&proxy_key(&p)));
+            }
+            continue;
+        }
         let mut cur = load_saved();
         cur.proxy = Some(p.clone());
         save_saved(&cur);

@@ -28,7 +28,9 @@ async function copyIfExists(src: string, dest: string) {
 const staged = await stageCli(targetDir)
 console.log(`[sync-shared-assets] staged ${path.basename(path.join(targetDir, process.platform === "win32" ? "opencode-cli.exe" : "opencode-cli"))} ${staged.version} from ${path.relative(root, staged.source)}`)
 
-for (const item of ["provider-profile.json", "tor", "bin"]) {
+// Tor and the tunnel helpers go to resources/ through stageRuneTools (build-rune.ts), which also
+// refuses a package without them; a second copy beside the exe only doubled the download.
+for (const item of ["provider-profile.json"]) {
   const src = path.join(desktopResources, item)
   if (await copyIfExists(src, path.join(targetDir, item))) {
     console.log(`[sync-shared-assets] staged ${item}`)
