@@ -1071,11 +1071,12 @@ pub(self) fn plan_switch(previous: &str, next: &str, live: bool) -> SwitchPlan {
 
 /// The local port a mode answers on, when it has one. Remote modes (PROXY, the VPN clients) have
 /// nothing local to probe, so a repeat click re-runs their switch and lets them answer for themselves.
+/// SOCKS counts as remote: its bridge answers even when the server behind it changed, and a pick
+/// after a saved list has to reach the new list (Settings re-selects SOCKS to apply it).
 pub(self) fn mode_port(mode: &str) -> Option<u16> {
     match mode {
         "WARP" => Some(WARP_DIRECT_PORT),
         "TOR" => Some(TOR_SOCKS),
-        "SOCKS" => Some(SOCKS_HTTP),
         "PSIPHON" => Some(PSIPHON_HTTP),
         "LANTERN" => Some(LANTERN_HTTP),
         _ => None,
@@ -1118,6 +1119,63 @@ fn next_switch_ticket() -> u64 {
 
 fn switch_ticket() -> u64 {
     switch_epoch().load(Ordering::SeqCst)
+}
+
+/// The ticket of the newest None that cut in (`cut_to_none`); 0 before the first.
+static LAST_CUT: AtomicU64 = AtomicU64::new(0);
+
+/// None takes a newer ticket, so every switch in flight is superseded at its next check.
+fn take_cut_ticket() -> u64 {
+    let ticket = next_switch_ticket();
+    LAST_CUT.store(ticket, Ordering::SeqCst);
+    ticket
+}
+
+/// Did a None cut in after the action that holds `ticket` started?
+fn cut_after(ticket: u64) -> bool {
+    LAST_CUT.load(Ordering::SeqCst) > ticket
+}
+
+fn save_none() {
+    let mut s = load_saved();
+    s.mode = "NONE".into();
+    s.auto_route = false;
+    save_saved(&s);
+}
+
+/// Everything a switch to NONE puts down: the mode being left, every tunnel, the bridges and the gate.
+async fn none_teardown(left: &str) {
+    let _ = leave_mode(left.to_string(), "NONE".into()).await;
+    disconnect_tunnels().await;
+}
+
+/// Under the switch lock: a None that cut in after `ticket` may have torn down before this action
+/// started `mode`'s tunnel. Put it down again and keep NONE, so the late action cannot win.
+async fn honour_cut(ticket: u64, mode: &str) -> bool {
+    if !cut_after(ticket) {
+        return false;
+    }
+    none_teardown(mode).await;
+    save_none();
+    true
+}
+
+/// None always works, even while a switch, Auto's search or a rotation holds the switch lock for
+/// minutes: it never waits for that lock. It supersedes the action in flight, saves NONE (and Auto
+/// off), and puts everything down. A tunnel that action starts after this teardown is put down by
+/// the action itself (`honour_cut`) before it lets go of the lock.
+pub async fn cut_to_none() -> Result<Value, String> {
+    let started = Instant::now();
+    take_cut_ticket();
+    let left = load_saved().mode;
+    save_none();
+    none_teardown(&left).await;
+    Ok(serde_json::json!({
+        "ok": true,
+        "message": "No proxy (NONE).",
+        "mode": "NONE",
+        "ms": started.elapsed().as_millis() as u64,
+    }))
 }
 
 fn superseded() -> Value {
@@ -1181,11 +1239,16 @@ pub async fn switch_mode(next: String) -> Result<Value, String> {
         SwitchPlan::Retry => remember_result(apply_mode(mode.clone()).await?),
         SwitchPlan::Move => {
             leave_mode(previous.clone(), mode.clone()).await?;
+            // A newer click (None cuts in without the lock) came while the old mode was put down.
+            if switch_ticket() != ticket {
+                return Ok(superseded());
+            }
             remember_result(apply_mode(mode.clone()).await?)
         }
     };
 
     if switch_ticket() != ticket {
+        honour_cut(ticket, &mode).await;
         return Ok(superseded());
     }
     value["mode"] = Value::String(mode);
@@ -1397,6 +1460,7 @@ async fn probe_state(command: Vec<String>) -> String {
 /// is back" true instead of hopeful: an address that answers "limit" is spent, so the next one is
 /// tried, up to `max_tries` addresses. With nothing connected it connects WARP first.
 pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String> {
+    let start = switch_ticket();
     let before = load_saved().mode;
     let direct = before.is_empty() || before == "NONE";
     // Direct has no exit address of its own to change. Auto looks for a route again; a Direct the
@@ -1413,7 +1477,11 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     } else {
         // Under the switch lock, so a mode click cannot interleave with the rotation.
         let _guard = switch_lock().lock().await;
-        remember_result(rotate(before.clone()).await?)
+        let rotated = remember_result(rotate(before.clone()).await?);
+        if honour_cut(start, &before).await {
+            return Ok(superseded());
+        }
+        rotated
     };
     let rotated = net["ok"].as_bool() == Some(true);
     if !rotated {
@@ -1446,7 +1514,11 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
             if current.is_empty() || current == "NONE" {
                 break;
             }
-            rotate(current).await.map(remember_result).unwrap_or(Value::Null)
+            let rotated = rotate(current.clone()).await.map(remember_result).unwrap_or(Value::Null);
+            if honour_cut(start, &current).await {
+                return Ok(superseded());
+            }
+            rotated
         };
         tries += 1;
         if again["ok"].as_bool() != Some(true) {
@@ -1519,9 +1591,14 @@ pub fn set_auto_route(on: bool) -> Result<Value, String> {
 
 /// "Auto": the first route of `AUTO_ORDER` that connects, and Direct when none does.
 pub async fn auto_connect() -> Result<Value, String> {
+    let start = switch_ticket();
     for mode in AUTO_ORDER {
         // A WARP that is still coming up often fails its first connect.
         for _ in 0..if mode == "WARP" { 2 } else { 1 } {
+            // A None that cut in between two tries ends the search too: its ticket is older than the next try's.
+            if cut_after(start) {
+                return Ok(superseded());
+            }
             let mut v = switch_mode(mode.into()).await?;
             // A newer click took over: that pick wins, Auto stops here.
             if v["superseded"].as_bool() == Some(true) {
@@ -1536,6 +1613,9 @@ pub async fn auto_connect() -> Result<Value, String> {
             }
         }
     }
+    if cut_after(start) {
+        return Ok(superseded());
+    }
     let mut v = switch_mode("NONE".into()).await?;
     if v["superseded"].as_bool() == Some(true) {
         return Ok(v);
@@ -1549,8 +1629,12 @@ pub async fn auto_connect() -> Result<Value, String> {
 /// Auto only: the next route of `AUTO_ORDER`, after the one in use, that connects and whose address
 /// answers. When none does, the route in use is put back.
 pub(super) async fn auto_next(command: &[String]) -> Option<Value> {
+    let start = switch_ticket();
     let current = load_saved().mode;
     for mode in AUTO_ORDER.iter().filter(|m| **m != current) {
+        if cut_after(start) {
+            return Some(superseded());
+        }
         let Ok(v) = switch_mode((*mode).into()).await else {
             continue;
         };
@@ -1560,6 +1644,9 @@ pub(super) async fn auto_next(command: &[String]) -> Option<Value> {
         if v["ok"].as_bool() == Some(true) && probe_state(command.to_vec()).await == "ok" {
             return Some(remember_result(v));
         }
+    }
+    if cut_after(start) {
+        return Some(superseded());
     }
     let _ = switch_mode(current).await;
     None
@@ -1854,7 +1941,7 @@ pub async fn clean_trailing_retries(session_id: String) -> Result<Value, String>
 #[cfg(test)]
 mod tests {
     use super::{
-        SwitchPlan, burned_expired, decide, find_trailing_barren_resume_id, limit_retry,
+        SwitchPlan, burned_expired, cut_after, decide, next_switch_ticket, switch_ticket, take_cut_ticket, find_trailing_barren_resume_id, limit_retry,
         limit_session, lock, lock_holder, mode_port, parse_socks, plan_switch, unlock_epoch,
     };
 
@@ -1884,12 +1971,25 @@ mod tests {
         // Local ports are the ones the engine binds; remote modes have none to probe.
         assert_eq!(mode_port("WARP"), Some(super::WARP_DIRECT_PORT));
         assert_eq!(mode_port("TOR"), Some(super::TOR_SOCKS));
-        assert_eq!(mode_port("SOCKS"), Some(super::SOCKS_HTTP));
+        assert_eq!(mode_port("SOCKS"), None);
         assert_eq!(mode_port("PROXY"), None);
         assert_eq!(mode_port("MULLVAD"), None);
         assert_eq!(mode_port("NONE"), None);
     }
 
+    #[test]
+    fn none_cuts_in_on_a_running_switch() {
+        // A switch in flight holds its ticket; None takes a newer one without waiting for the lock.
+        let running = next_switch_ticket();
+        assert!(!cut_after(running));
+        let cut = take_cut_ticket();
+        // The running switch sees it is superseded and that a None came after it.
+        assert_ne!(switch_ticket(), running);
+        assert!(cut_after(running));
+        assert!(!cut_after(cut));
+        // A click after the None is not undone by it.
+        assert!(!cut_after(next_switch_ticket()));
+    }
 
     #[test]
     fn core_pure_functions_match_contract() {

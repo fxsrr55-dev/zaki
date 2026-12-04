@@ -275,8 +275,10 @@ pub fn bottom_bar<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         }
         let active = st.selected == *id || (*id != "AUTO" && st.selected != "AUTO" && st.mode == *id);
         let choice = (*id).to_string();
-        let mut c = chip::<H>(p, &format!("inf-mode-{id}"), label, active, busy, help);
-        if !busy {
+        // None cuts in even while another action runs, so it never greys out.
+        let locked = busy && *id != "NONE";
+        let mut c = chip::<H>(p, &format!("inf-mode-{id}"), label, active, locked, help);
+        if !locked {
             c = c.on_press_tx(move |s: &mut H, tx: &mut Tx| {
                 tx.instant();
                 crate::select_mode(s, choice.clone());
@@ -369,28 +371,42 @@ pub fn bottom_bar<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
     } else {
         p.success
     };
+    // Under Auto the bar names the route Auto found: "Auto · WARP", as the Electron bar does.
+    let mode_text = if st.selected == "AUTO" {
+        format!("Auto · {}", mode_label(&st.mode))
+    } else {
+        mode_label(&st.mode).to_string()
+    };
+    // shortcut: told apart by the message `select_mode` / `fix_connection` set; a mode switch
+    // connects, only a rotation changes the IP. Upgrade to a field when more busy kinds appear.
+    let busy_word = if st.status_message.starts_with("Switching connection")
+        || st.status_message == "Finding a working route…"
+    {
+        "Connecting…"
+    } else {
+        "Changing IP…"
+    };
     let summary = if st.verbose_status {
-        let mut parts = vec![mode_label(&st.mode).to_string()];
+        let mut parts = vec![mode_text];
         if !st.current_ip.is_empty() {
             parts.push(format!("IP {}", st.current_ip));
         }
         if busy {
-            parts.push("Changing IP…".to_string());
+            parts.push(busy_word.to_string());
         } else if !st.status_message.is_empty() {
             parts.push(st.status_message.clone());
         }
         parts.join(" · ")
     } else {
+        // Short status: the mode and one word, no IP (verbose carries it), like the Electron bar.
         let state_word = if busy {
-            "Changing IP…".to_string()
+            busy_word
         } else if st.status_ok == Some(false) {
-            "Not connected".to_string()
-        } else if !st.current_ip.is_empty() {
-            format!("IP {} · Working", st.current_ip)
+            "Not connected"
         } else {
-            "Working".to_string()
+            "Working"
         };
-        format!("{} · {state_word}", mode_label(&st.mode))
+        format!("{mode_text} · {state_word}")
     };
 
     let status_pill = row()
@@ -730,11 +746,15 @@ fn status_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
                     crate::select_mode(s, id.clone());
                 })
                 .build(kit(p))
+        } else if matches!(r.id.as_str(), "MULLVAD" | "WINDSCRIBE" | "PSIPHON" | "LANTERN") {
+            // A missing program is not fixed in Settings: the row says why instead.
+            text("Not installed").font(SMALL).color(p.faint)
         } else {
+            // The route settings (SOCKS5 list, WARP engine) live on the Advanced tab.
             button("Settings", ButtonVariant::Ghost)
                 .on_press_tx(|s: &mut H, tx: &mut Tx| {
                     tx.instant();
-                    crate::open_dialog(s, DialogKind::SettingsBasic);
+                    crate::open_dialog(s, DialogKind::SettingsAdvanced);
                 })
                 .build(kit(p))
         };
@@ -1376,13 +1396,24 @@ fn color_row<H: InfiniteHost + 'static>(
     on_reset: fn(&mut H),
 ) -> El {
     let mut swatches = row().w_full().gap(6.0).wrap().center_y();
-    for hex in ["#ffffff", "#60a5fa", "#34d399", "#f472b6", "#f59e0b", "#18181b"] {
+    for (name, hex) in [
+        ("White", "#ffffff"),
+        ("Gray", "#a1a1aa"),
+        ("Red", "#ef4444"),
+        ("Orange", "#f97316"),
+        ("Amber", "#f59e0b"),
+        ("Green", "#22c55e"),
+        ("Blue", "#3b82f6"),
+        ("Violet", "#8b5cf6"),
+        ("Pink", "#ec4899"),
+        ("Charcoal", "#18181b"),
+    ] {
         let active = saved.eq_ignore_ascii_case(hex);
         let fill_c = crate::parse_hex_color(hex).unwrap_or(p.accent);
         swatches = swatches.child(
             el().key(format!("{key}-{hex}"))
                 .role("button")
-                .label(hex)
+                .label(name)
                 .size(22.0, 22.0)
                 .radius(6.0)
                 .fill(fill_c)

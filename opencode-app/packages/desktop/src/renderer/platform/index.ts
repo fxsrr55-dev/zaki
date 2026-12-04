@@ -84,7 +84,7 @@ export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWind
       agentsMdSelectPreset: (id: string) => api.infiniteAgentsMdSelectPreset(id),
       dictate: () => api.infiniteDictate(),
       clearBurned: () => api.infiniteClearBurned(),
-      toolPlan: (tool: "WARP" | "WIREGUARD") => api.infiniteToolPlan(tool),
+      toolPlan: (tool) => api.infiniteToolPlan(tool),
       toolInstall: (tool: "WARP" | "WIREGUARD", confirmed: boolean) => api.infiniteToolInstall(tool, confirmed),
     },
     onDragCancel: (callback) => {

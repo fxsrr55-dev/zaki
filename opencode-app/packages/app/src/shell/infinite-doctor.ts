@@ -27,7 +27,15 @@ export const modeName = (mode: Mode) => LABELS[mode]
 
 /** What each connection needs and whether this computer has it. Makes no change. */
 export async function diagnose(infinite: Infinite): Promise<Row[]> {
-  const [warp, options] = await Promise.all([infinite.toolPlan("WARP"), infinite.getOptions()])
+  const [warp, options, mullvad, windscribe, psiphon, lantern] = await Promise.all([
+    infinite.toolPlan("WARP"),
+    infinite.getOptions(),
+    // The engine's own checks, the ones Rune's Status uses: a route whose program is missing is not ready.
+    infinite.toolPlan("MULLVAD"),
+    infinite.toolPlan("WINDSCRIBE"),
+    infinite.toolPlan("PSIPHON"),
+    infinite.toolPlan("LANTERN"),
+  ])
   // WARP has two engines. Built in (or Automatic) ships with the app and never needs an installation; only an explicit
   // Cloudflare-app choice can be unavailable, and that is a settings problem, not something to install from here.
   const warpRow: Row =
@@ -45,8 +53,12 @@ export async function diagnose(infinite: Infinite): Promise<Row[]> {
   return [
     warpRow,
     { id: "TOR", label: LABELS.TOR, state: "ready", detail: "Included in the app. Slower, a good fallback.", advanced: false },
-    { id: "PSIPHON", label: LABELS.PSIPHON, state: "ready", detail: "Included in the app. Changes exit country on rotation.", advanced: false },
-    { id: "LANTERN", label: LABELS.LANTERN, state: "ready", detail: "Included in the app. Changes server on rotation.", advanced: false },
+    psiphon.installed
+      ? { id: "PSIPHON", label: LABELS.PSIPHON, state: "ready", detail: "Included in the app. Changes exit country on rotation.", advanced: false }
+      : { id: "PSIPHON", label: LABELS.PSIPHON, state: "install", detail: "Psiphon tunnel core not found beside the app.", advanced: false },
+    lantern.installed
+      ? { id: "LANTERN", label: LABELS.LANTERN, state: "ready", detail: "Included in the app. Changes server on rotation.", advanced: false }
+      : { id: "LANTERN", label: LABELS.LANTERN, state: "install", detail: "Lantern engine not found beside the app.", advanced: false },
     { id: "URNETWORK", label: LABELS.URNETWORK, state: "ready", detail: "Free account, created on first use. Residential exit addresses.", advanced: false },
     { id: "NONE", label: LABELS.NONE, state: "ready", detail: "Your own connection, no proxy.", advanced: false },
     options.custom
@@ -55,8 +67,12 @@ export async function diagnose(infinite: Infinite): Promise<Row[]> {
     options.socks
       ? { id: "SOCKS", label: LABELS.SOCKS, state: "ready", detail: "Uses your SOCKS5 servers.", advanced: true }
       : { id: "SOCKS", label: LABELS.SOCKS, state: "setup", detail: "Add SOCKS5 servers in Settings, Advanced.", advanced: true },
-    { id: "MULLVAD", label: LABELS.MULLVAD, state: "ready", detail: "Needs the Mullvad app, logged in.", advanced: true },
-    { id: "WINDSCRIBE", label: LABELS.WINDSCRIBE, state: "ready", detail: "Needs the Windscribe app, logged in.", advanced: true },
+    mullvad.installed
+      ? { id: "MULLVAD", label: LABELS.MULLVAD, state: "ready", detail: "Needs the Mullvad app, logged in.", advanced: true }
+      : { id: "MULLVAD", label: LABELS.MULLVAD, state: "install", detail: "Mullvad app not detected.", advanced: true },
+    windscribe.installed
+      ? { id: "WINDSCRIBE", label: LABELS.WINDSCRIBE, state: "ready", detail: "Needs the Windscribe app, logged in.", advanced: true }
+      : { id: "WINDSCRIBE", label: LABELS.WINDSCRIBE, state: "install", detail: "Windscribe app not detected.", advanced: true },
   ]
 }
 

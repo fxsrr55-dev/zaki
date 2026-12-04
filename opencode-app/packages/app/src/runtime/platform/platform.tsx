@@ -198,7 +198,10 @@ type PlatformBase = {
     /** Opens Windows voice typing (Win+H), which types into the focused field */
     dictate(): Promise<{ ok: boolean; message: string }>
     clearBurned(): Promise<{ ok: boolean; message: string }>
-    toolPlan(tool: "WARP" | "WIREGUARD"): Promise<{ installed: boolean; url?: string; publisher?: string }>
+    /** WARP and WIREGUARD can be installed from here; for the other routes it only says whether the program is there. */
+    toolPlan(
+      tool: "WARP" | "WIREGUARD" | "MULLVAD" | "WINDSCRIBE" | "PSIPHON" | "LANTERN",
+    ): Promise<{ installed: boolean; url?: string; publisher?: string }>
     toolInstall(tool: "WARP" | "WIREGUARD", confirmed: boolean): Promise<{ ok: boolean; message: string }>
     getTokenStats?(): Promise<{
       allTime: { input: number; output: number; reasoning: number; cacheRead: number; cacheWrite: number; total: number }

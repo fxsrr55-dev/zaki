@@ -260,6 +260,36 @@ pub async fn auto_connect() -> napi::Result<String> {
     .await
 }
 
+/// `switchMode`.
+#[napi(js_name = "switchMode")]
+pub async fn switch_mode(next: String) -> napi::Result<String> {
+    run_async(async move {
+        let out = port::switch_mode(next).await?;
+        crate::js::to_json(&out)
+    })
+    .await
+}
+
+/// `cutToNone`.
+#[napi(js_name = "cutToNone")]
+pub async fn cut_to_none() -> napi::Result<String> {
+    run_async(async move {
+        let out = port::cut_to_none().await?;
+        crate::js::to_json(&out)
+    })
+    .await
+}
+
+/// `routeInstalled`.
+#[napi(js_name = "routeInstalled")]
+pub async fn route_installed(mode: String) -> napi::Result<String> {
+    run_async(async move {
+        let out = port::route_installed(mode).await?;
+        crate::js::to_json(&out)
+    })
+    .await
+}
+
 /// `setAutoRoute`.
 #[napi(js_name = "setAutoRoute")]
 pub fn set_auto_route(on: bool) -> napi::Result<String> {

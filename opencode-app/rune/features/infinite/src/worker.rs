@@ -342,6 +342,8 @@ fn send_wake(tx: &mpsc::Sender<WorkerMsg>, waker: &Option<Waker>, msg: WorkerMsg
     wake(waker);
 }
 
+// The basic routes are Electron's (`packages/app/src/shell/infinite-doctor.ts`): WARP, Tor, Psiphon,
+// Lantern, URnetwork and None; the installed checks decide whether each is ready.
 async fn collect_diagnostics(opts: &Value) -> Vec<RouteDiagnostic> {
     let custom = opts["custom"].as_str().unwrap_or("").trim();
     let socks = opts["socks"].as_str().unwrap_or("").trim();
@@ -371,7 +373,7 @@ async fn collect_diagnostics(opts: &Value) -> Vec<RouteDiagnostic> {
             label: "Tor".into(),
             detail: "Tor network. Changes exit node on rotation.".into(),
             ready: true,
-            advanced: true,
+            advanced: false,
         },
         RouteDiagnostic {
             id: "PROXY".into(),
@@ -426,7 +428,7 @@ async fn collect_diagnostics(opts: &Value) -> Vec<RouteDiagnostic> {
                 "Psiphon tunnel core not found beside the app.".into()
             },
             ready: psiphon_ok,
-            advanced: true,
+            advanced: false,
         },
         RouteDiagnostic {
             id: "LANTERN".into(),
@@ -437,14 +439,14 @@ async fn collect_diagnostics(opts: &Value) -> Vec<RouteDiagnostic> {
                 "Lantern engine not found beside the app.".into()
             },
             ready: lantern_ok,
-            advanced: true,
+            advanced: false,
         },
         RouteDiagnostic {
             id: "URNETWORK".into(),
             label: "URnetwork".into(),
             detail: "Residential exits. Account created on first use.".into(),
             ready: true,
-            advanced: true,
+            advanced: false,
         },
         RouteDiagnostic {
             id: "NONE".into(),
@@ -554,6 +556,14 @@ pub fn action_gen() -> u64 {
     ACTION_GEN.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// The generation a None cut in at: a result from an action started before it must not put that
+/// action's route back on screen.
+static CUT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn cut_since(generation: u64) -> bool {
+    CUT_GEN.load(std::sync::atomic::Ordering::SeqCst) > generation
+}
+
 /// The engine lock the Electron app and the auto-rotate watch take too: while a button's action
 /// holds it, a background rotation skips instead of switching under it. Released on drop.
 struct EngineLock(f64);
@@ -630,6 +640,9 @@ async fn send_auto(tx: &mpsc::Sender<WorkerMsg>, waker: &Option<Waker>, generati
 }
 
 pub fn spawn_set_mode(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, choice: String) {
+    if choice == "NONE" {
+        return spawn_cut_to_none(tx, waker);
+    }
     let generation = action_gen();
     infinite_core::watch::runtime().spawn(async move {
         let Some(_lock) = engine_lock("switching connection") else {
@@ -696,6 +709,34 @@ pub fn spawn_set_mode(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, choice:
                 );
             }
         }
+    });
+}
+
+/// None always works, even while another action runs: no engine lock, and the action in flight is
+/// superseded in the engine and made stale here, like Stop does.
+fn spawn_cut_to_none(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
+    let generation = ACTION_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    CUT_GEN.store(generation, std::sync::atomic::Ordering::SeqCst);
+    infinite_core::watch::runtime().spawn(async move {
+        let (ok, message) = match infinite_core::engine::cut_to_none().await {
+            Ok(v) => (v["ok"].as_bool().unwrap_or(true), v["message"].as_str().unwrap_or("").to_string()),
+            Err(e) => (false, e),
+        };
+        let history = append_history("NONE", ok, "");
+        send_wake(
+            &tx,
+            &waker,
+            WorkerMsg::ModeResult {
+                selected: "NONE".into(),
+                mode: current_mode(),
+                ok,
+                message,
+                ip: String::new(),
+                needs_restart: ok,
+                history,
+                generation,
+            },
+        );
     });
 }
 
@@ -854,6 +895,17 @@ pub struct SaveOptionsInput {
 }
 
 pub fn spawn_save_options(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, input: SaveOptionsInput) {
+    spawn_save_and_reapply(tx, waker, input, None);
+}
+
+/// Saves, then picks `reapply` again when it is the mode in use, so a saved Proxy or SOCKS5 list
+/// takes effect at once, as Electron's Settings does (`packages/app/src/shell/settings-dialog.tsx`).
+pub fn spawn_save_and_reapply(
+    tx: mpsc::Sender<WorkerMsg>,
+    waker: Option<Waker>,
+    input: SaveOptionsInput,
+    reapply: Option<&'static str>,
+) {
     infinite_core::watch::runtime().spawn(async move {
         let mut opts = infinite_core::engine::get_options().unwrap_or_else(|_| json!({}));
         if let Some(obj) = opts.as_object_mut() {
@@ -888,6 +940,9 @@ pub fn spawn_save_options(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, inp
                 toggle: input.toggle,
             },
         );
+        if let Some(mode) = reapply.filter(|m| ok && current_mode() == *m) {
+            spawn_set_mode(tx, waker, mode.into());
+        }
     });
 }
 
