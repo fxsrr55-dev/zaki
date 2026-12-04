@@ -403,7 +403,7 @@ pub(self) fn is_burned(ip: &str) -> bool {
     !ip.is_empty() && load_saved().burned.iter().any(|b| b == ip)
 }
 
-fn burn_ip(ip: Option<&str>) {
+pub(self) fn burn_ip(ip: Option<&str>) {
     let Some(ip) = ip.filter(|s| !s.is_empty()) else {
         return;
     };
