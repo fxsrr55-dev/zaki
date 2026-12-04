@@ -166,7 +166,11 @@ const ensure = Effect.fn("BackgroundService.ensure")(function* (mode: Background
 const stop = Effect.fn("BackgroundService.stop")(function* () {
   const client = yield* Effect.promise(() => import("@opencode/client/service"))
   yield* Effect.logInfo("stopping v2 background service on quit")
-  yield* Effect.tryPromise(() => client.Service.stop({ file: registrationFile(), pty: "clear" })).pipe(
+  // Same file `prepare` registered under, or a custom-channel service would outlive the app.
+  const desktopCli = yield* DesktopCli.Service
+  const cli = yield* desktopCli.resolve
+  const file = registrationFile() ?? customChannelFile(cli.version)
+  yield* Effect.tryPromise(() => client.Service.stop({ file, pty: "clear" })).pipe(
     Effect.catch((error) => Effect.logError("failed to stop v2 background service on quit", { error })),
   )
 })

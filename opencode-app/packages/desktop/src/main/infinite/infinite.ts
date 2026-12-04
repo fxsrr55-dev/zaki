@@ -30,7 +30,6 @@ export type Options = {
   rotateUrl: string
   vpnLocations: string
   socks: string
-  chain: string
   warpEngine: "auto" | "client" | "builtin"
   burned: number
   /// The person picked Auto (engine-owned; setOptions leaves it alone).

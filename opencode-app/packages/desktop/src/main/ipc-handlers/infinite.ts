@@ -87,7 +87,9 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
         Effect.ensuring(Effect.sync(release)),
       )
       return Effect.gen(function* () {
-        const fiber = yield* Effect.forkChild(run, { startImmediately: true })
+        // The work runs detached and only the wait for it is interruptible: Stop frees the caller, but the lock is
+        // held until the native call really settles, so no second action can start next to it.
+        const fiber = yield* Effect.forkChild(Fiber.join(runFork(run)), { startImmediately: true })
         active = fiber
         const exit = yield* Fiber.await(fiber)
         if (active === fiber) active = undefined
@@ -104,13 +106,19 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
             yield* stopService
             return yield* withService(() => autoConnect())
           }
-          setAutoRoute(false)
           const previous = getMode()
           yield* stopService
           yield* Effect.tryPromise(() => setMode(mode))
           // Leaving Mullvad or Windscribe disconnects that client.
           yield* Effect.tryPromise(() => leaveMode(previous, mode))
-          return yield* withService(() => applyMode(mode))
+          const result = yield* withService(() => applyMode(mode))
+          // Only a pick that worked leaves Auto; a failed one keeps Auto's fallback.
+          if (result.ok) setAutoRoute(false)
+          if (result.ok || !getOptions().autoRoute) return result
+          // The switch already left Auto's route and saved the failed mode, so Auto connects again.
+          yield* stopService
+          const auto = yield* withService(() => autoConnect())
+          return { ...auto, message: `${result.message} ${auto.message}` }
         }),
       )
 
@@ -259,8 +267,14 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
         Effect.gen(function* () {
           const fiber = active
           active = undefined
+          if (fiber) {
+            // The running call keeps the lock until it settles (see guarded); only the wait for it ends here.
+            const holder = lockHolder()
+            yield* Fiber.interrupt(fiber)
+            return { ok: true, message: `Stopped ${holder || "the action"}; it finishes in the background.` }
+          }
+          // No action of this window owns the lock: a stale one is released.
           const holder = forceUnlock()
-          if (fiber) yield* Fiber.interrupt(fiber)
           return { ok: true, message: holder ? `Stopped ${holder}.` : "Nothing was running." }
         }).pipe(Effect.map(wireResult)),
       InfiniteAutoRotate: ({ sessionID }) => Effect.sync(() => trigger("limit reached", sessionID)),

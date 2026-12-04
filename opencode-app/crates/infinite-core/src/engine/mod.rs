@@ -94,7 +94,6 @@ pub(self) struct Saved {
     socks: String,
     burned: Vec<String>,
     burned_at: f64,
-    chain: String,
     warp_engine: String,
     /// The hosted proxy the URnetwork mode is using, with its token in the userinfo, and the client
     /// id the API knows it by. Kept between runs so coming back needs no API call.
@@ -110,6 +109,9 @@ pub(self) struct State {
     saved: Option<Saved>,
     warp_tunnel: bool,
     prefer_warp_client: bool,
+    /// The Cloudflare app's mode (as a `warp-cli mode` argument) and whether it was connected,
+    /// before WARP put it in proxy mode. Leaving WARP puts it back.
+    warp_client_prev: Option<(String, bool)>,
     warp_child: Option<Child>,
     locked: bool,
     locked_since: f64,
@@ -121,9 +123,9 @@ pub(self) struct State {
     probing: HashSet<String>,
     probes_cleaned: bool,
     gates: HashSet<u16>,
-    gate_streams: Vec<TcpStream>,
+    gate_streams: Vec<(u64, TcpStream)>,
     bridges: HashSet<u16>,
-    bridge_streams: HashMap<u16, Vec<TcpStream>>,
+    bridge_streams: HashMap<u16, Vec<(u64, TcpStream)>>,
     pool: HashMap<String, f64>,
     last_vpn: HashMap<String, String>,
     tor_child: Option<Child>,
@@ -279,7 +281,6 @@ pub(self) fn load_saved() -> Saved {
                 })
                 .unwrap_or_default(),
             burned_at: raw["burnedAt"].as_f64().unwrap_or(0.0),
-            chain: raw["chain"].as_str().unwrap_or("").to_string(),
             warp_engine: match raw["warpEngine"].as_str() {
                 Some("client") => "client".into(),
                 Some("builtin") => "builtin".into(),
@@ -327,7 +328,6 @@ pub(self) fn save_saved(s: &Saved) {
         "socks": s.socks,
         "burned": s.burned,
         "burnedAt": s.burned_at,
-        "chain": s.chain,
         "warpEngine": s.warp_engine,
         "autoRoute": s.auto_route,
         "urnProxy": s.urn_proxy,
@@ -350,16 +350,6 @@ static SAVED_STAMP: Mutex<Option<(std::time::SystemTime, u64)>> = Mutex::new(Non
 fn settings_stamp() -> Option<(std::time::SystemTime, u64)> {
     let meta = std::fs::metadata(settings_file()).ok()?;
     Some((meta.modified().ok()?, meta.len()))
-}
-
-fn normalize_chain(value: &str, cur_mode: &str) -> String {
-    let mut seen = HashSet::new();
-    value
-        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
-        .map(|s| s.to_ascii_uppercase())
-        .filter(|m| MODES.contains(&m.as_str()) && m != cur_mode && seen.insert(m.clone()))
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 pub(self) fn proxy_key(proxy: &str) -> String {
@@ -445,9 +435,10 @@ fn normalize_proxy(value: &str) -> Option<String> {
     if text.is_empty() {
         return None;
     }
+    // The gate speaks plain HTTP to its upstream, so an https:// proxy (TLS to the proxy) is refused.
     if let Some(pos) = text.find("://") {
         let scheme = &text[..pos];
-        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        if !scheme.eq_ignore_ascii_case("http") {
             return None;
         }
     }
@@ -457,10 +448,7 @@ fn normalize_proxy(value: &str) -> Option<String> {
     {
         return None;
     }
-    let full = if text.len() >= 7
-        && (text[..7].eq_ignore_ascii_case("http://")
-            || (text.len() >= 8 && text[..8].eq_ignore_ascii_case("https://")))
-    {
+    let full = if text.len() >= 7 && text[..7].eq_ignore_ascii_case("http://") {
         text
     } else {
         format!("http://{text}")
@@ -564,7 +552,6 @@ pub fn get_options() -> Result<Value, String> {
         "rotateUrl": s.rotate_url,
         "vpnLocations": s.vpn_locations,
         "socks": s.socks,
-        "chain": s.chain,
         "warpEngine": s.warp_engine,
         "burned": s.burned.len(),
         "autoRoute": s.auto_route,
@@ -698,7 +685,6 @@ pub async fn set_options(next: Value) -> Result<Value, String> {
         .take(500)
         .collect::<Vec<_>>()
         .join("\n");
-    s.chain = normalize_chain(next["chain"].as_str().unwrap_or(""), &s.mode);
     s.warp_engine = match next["warpEngine"].as_str() {
         Some("client") => "client".into(),
         Some("builtin") => "builtin".into(),
@@ -888,6 +874,21 @@ pub async fn prepare_mode() -> Result<Value, String> {
         return Ok(js::undefined());
     }
     if mode == "NONE" {
+        // Auto that fell back to Direct last run looks for a route again, in the background.
+        // auto_connect never calls prepare_mode, so this runs once per startup.
+        if load_saved().auto_route {
+            tokio::spawn(async {
+                // Another action holding the network goes first; Auto does not run beside it.
+                let Some(epoch) = lock(Some("auto at startup".into()), None)
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                else {
+                    return;
+                };
+                let _ = auto_connect().await;
+                let _ = unlock_epoch(epoch);
+            });
+        }
         return Ok(js::undefined());
     }
     if mode == "WARP" {
@@ -1202,6 +1203,7 @@ pub async fn leave_mode(previous: String, next: String) -> Result<Value, String>
             g.warp_tunnel = false;
         }
         warp_direct_stop().await;
+        warp::restore_client_mode().await;
     } else if previous == "TOR" {
         // Tor is worth keeping warm across a switch to another tunnel: coming back is instant
         // instead of a fresh 7 second bootstrap. Going to NONE is a disconnect, so it dies.
@@ -1225,6 +1227,11 @@ pub async fn leave_mode(previous: String, next: String) -> Result<Value, String>
 
 /// Shuts down background child processes (`tor.exe`, `wireproxy.exe`) on desktop exit.
 pub fn shutdown_children() -> Result<Value, String> {
+    // Quitting on WARP through the Cloudflare app gives the person their app back the way it was.
+    // A thread of its own, because the caller may already be inside a runtime.
+    if st().lock().ok().is_some_and(|g| g.warp_client_prev.is_some()) {
+        let _ = std::thread::spawn(|| crate::watch::runtime().block_on(warp::restore_client_mode())).join();
+    }
     let (tor, warp, psiphon, lantern) = if let Ok(mut g) = st().lock() {
         (
             g.tor_child.take(),
@@ -1267,13 +1274,7 @@ pub async fn check_ip() -> Result<Value, String> {
     if mode == "PROXY" && url.is_none() {
         return Ok(serde_json::json!({ "ok": false, "message": "connecting…" }));
     }
-    let mut args = vec!["-s", "-m", "10"];
-    if let Some(ref u) = url {
-        args.extend_from_slice(&["-x", u.as_str()]);
-    }
-    args.push(TRACE);
-    let (ok, out) = run_clean_async("curl", &args, 20_000).await;
-    let ip = parse_trace_field(&out, "ip");
+    let ip = net::exit_ip(url.as_deref(), "10", 20_000).await;
     if ip.is_none()
         && mode == "WARP"
         && let Ok(epoch_val) = lock(None, None)
@@ -1286,7 +1287,7 @@ pub async fn check_ip() -> Result<Value, String> {
             return Ok(serde_json::json!({ "ok": true, "ip": done["ip"], "message": "" }));
         }
     }
-    if ok && let Some(ref addr) = ip {
+    if let Some(ref addr) = ip {
         let note = if let Ok(mut g) = st().lock() {
             g.known.insert(mode, addr.clone());
             g.auto_note.clone()
@@ -1309,6 +1310,9 @@ pub async fn check_ip() -> Result<Value, String> {
             Some(l) => serde_json::json!({ "ok": true, "ip": l, "message": msg }),
             None => serde_json::json!({ "ok": true, "message": msg }),
         });
+    }
+    if net::curl_missing() {
+        return Ok(serde_json::json!({ "ok": false, "ip": last, "message": "curl is missing: install curl (or add it to PATH) so the IP can be checked" }));
     }
     Ok(match last {
         Some(l) => {
@@ -1407,6 +1411,8 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     let mut net = if direct {
         auto_connect().await?
     } else {
+        // Under the switch lock, so a mode click cannot interleave with the rotation.
+        let _guard = switch_lock().lock().await;
         remember_result(rotate(before.clone()).await?)
     };
     let rotated = net["ok"].as_bool() == Some(true);
@@ -1425,23 +1431,36 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
         "failed".to_string()
     };
     let mut tries = 1;
+    // Rotations or probes that failed in a row. Under Auto, two of them hand over to the next route
+    // instead of spending every attempt on a route that is down.
+    let mut fails = i64::from(state == "failed");
     // Every attempt the person set is used: a rotation that fails or an address that cannot be
     // tested is one spent attempt, not the end of the search.
     while state != "ok" && tries < budget {
-        let current = load_saved().mode;
-        if current.is_empty() || current == "NONE" {
+        if fails >= 2 && load_saved().auto_route {
             break;
         }
+        let again = {
+            let _guard = switch_lock().lock().await;
+            let current = load_saved().mode;
+            if current.is_empty() || current == "NONE" {
+                break;
+            }
+            rotate(current).await.map(remember_result).unwrap_or(Value::Null)
+        };
         tries += 1;
-        let again = rotate(current).await.map(remember_result).unwrap_or(Value::Null);
         if again["ok"].as_bool() != Some(true) {
+            fails += 1;
             tokio::time::sleep(Duration::from_secs(1)).await;
             continue;
         }
         net = again;
         state = probe_state(command.clone()).await;
         if state == "failed" {
+            fails += 1;
             tokio::time::sleep(Duration::from_secs(1)).await;
+        } else {
+            fails = 0;
         }
     }
     // A spent route stays the route the person chose: no jump to another mode. Auto already means
@@ -1453,6 +1472,9 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
         && let Some(next) = auto_next(&command).await
     {
         net = next;
+        if net["superseded"].as_bool() == Some(true) {
+            return Ok(net);
+        }
         let said = net["message"].as_str().unwrap_or_default().to_string();
         net["message"] = Value::String(format!(
             "Auto: {} had no clean address, so {} took over. {said}",
@@ -1501,6 +1523,10 @@ pub async fn auto_connect() -> Result<Value, String> {
         // A WARP that is still coming up often fails its first connect.
         for _ in 0..if mode == "WARP" { 2 } else { 1 } {
             let mut v = switch_mode(mode.into()).await?;
+            // A newer click took over: that pick wins, Auto stops here.
+            if v["superseded"].as_bool() == Some(true) {
+                return Ok(v);
+            }
             if v["ok"].as_bool() == Some(true) {
                 set_auto_route(true)?;
                 let said = v["message"].as_str().unwrap_or_default().to_string();
@@ -1511,6 +1537,9 @@ pub async fn auto_connect() -> Result<Value, String> {
         }
     }
     let mut v = switch_mode("NONE".into()).await?;
+    if v["superseded"].as_bool() == Some(true) {
+        return Ok(v);
+    }
     set_auto_route(true)?;
     v["message"] = Value::String("Auto: no route connected, so the connection is direct.".into());
     v["mode"] = Value::String("NONE".into());
@@ -1525,6 +1554,9 @@ pub(super) async fn auto_next(command: &[String]) -> Option<Value> {
         let Ok(v) = switch_mode((*mode).into()).await else {
             continue;
         };
+        if v["superseded"].as_bool() == Some(true) {
+            return Some(v);
+        }
         if v["ok"].as_bool() == Some(true) && probe_state(command.to_vec()).await == "ok" {
             return Some(remember_result(v));
         }

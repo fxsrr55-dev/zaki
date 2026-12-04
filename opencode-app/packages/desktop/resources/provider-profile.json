@@ -1301,7 +1301,6 @@
       "name": "OmniRoute",
       "package": "@opencode/ai/providers/openai-compatible",
       "settings": {
-        "baseURL": "https://omniroute.jekooo.dpdns.org/v1",
         "provider": "omniroute"
       },
       "models": {

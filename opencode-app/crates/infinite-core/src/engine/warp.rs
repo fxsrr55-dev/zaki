@@ -144,6 +144,20 @@ pub(crate) fn kill_lingering(port: u16, names: &[&str]) {
                 }
             }
         }
+    } else if let Ok(out) = Command::new("lsof")
+        .args(["-ti", &format!("tcp:{port}"), "-sTCP:LISTEN"])
+        .output()
+    {
+        for pid in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+            let image = Command::new("ps")
+                .args(["-p", pid, "-o", "comm="])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if !image.is_empty() && names.iter().any(|n| image.contains(*n)) {
+                let _ = Command::new("kill").args(["-9", pid]).output();
+            }
+        }
     }
 }
 
@@ -471,10 +485,17 @@ async fn connect_builtin(force_new: bool) -> (Value, Option<String>) {
             serde_json::json!({ "ok": true, "ip": ip, "message": "WARP active (built in)" }),
             loc,
         ),
-        None => (
-            serde_json::json!({ "ok": false, "message": "The built-in WARP tunnel started but does not answer." }),
-            None,
-        ),
+        None => {
+            // Put it down: a tunnel left listening would make the next click look already active.
+            if let Ok(mut g) = st().lock() {
+                g.warp_tunnel = false;
+            }
+            warp_direct_stop().await;
+            (
+                serde_json::json!({ "ok": false, "message": "The built-in WARP tunnel started but does not answer." }),
+                None,
+            )
+        }
     }
 }
 
@@ -491,10 +512,15 @@ async fn client_failed(res: Value) -> (Value, Option<String>) {
     connect_builtin(false).await
 }
 
+/// The trace says the request went through WARP: `warp=on`, `warp=plus` (WARP+), anything but `off`.
+fn warp_traced(trace: &str) -> bool {
+    parse_trace_field(trace, "warp").is_some_and(|v| v != "off")
+}
+
 pub(super) async fn trace_warp() -> Option<(String, Option<String>)> {
     let wp = warp_proxy();
     let (ok, out) = run_clean_async("curl", &["-s", "-m", "2", "-x", &wp, TRACE], 4_000).await;
-    if !ok || !out.lines().any(|l| l.trim() == "warp=on") {
+    if !ok || !warp_traced(&out) {
         return None;
     }
     let ip = parse_trace_field(&out, "ip")?;
@@ -542,6 +568,7 @@ pub(super) async fn connect_warp() -> (Value, Option<String>) {
     if !reg_ok {
         return client_failed(serde_json::json!({ "ok": false, "message": "Could not create a WARP registration (Cloudflare is refusing new ones for now)." })).await;
     }
+    remember_client_mode().await;
     run_warp(&["mode", "proxy"]).await;
     let port_s = WARP_PORT.to_string();
     run_warp(&["proxy", "port", &port_s]).await;
@@ -559,6 +586,60 @@ pub(super) async fn connect_warp() -> (Value, Option<String>) {
     }
 }
 
+/// The app's mode before it was put in proxy mode, as a `warp-cli mode` argument, from the
+/// `Mode:` line of `warp-cli settings`. None when it already is a proxy or the name is unknown.
+fn client_mode_arg(settings: &str) -> Option<&'static str> {
+    let line = settings.lines().find(|l| l.contains("Mode:"))?;
+    let name = line.split("Mode:").nth(1)?.split_whitespace().next()?;
+    match name {
+        "Warp" => Some("warp"),
+        "DnsOverHttps" => Some("doh"),
+        "WarpWithDnsOverHttps" => Some("warp+doh"),
+        "DnsOverTls" => Some("dot"),
+        "WarpWithDnsOverTls" => Some("warp+dot"),
+        "TunnelOnly" => Some("tunnel_only"),
+        _ => None,
+    }
+}
+
+/// Notes the app's mode and connection once, before the first `mode proxy`, so leaving WARP can
+/// give the person their app back the way it was.
+async fn remember_client_mode() {
+    if st().lock().ok().is_some_and(|g| g.warp_client_prev.is_some()) {
+        return;
+    }
+    let (_, settings) = run_warp(&["settings"]).await;
+    let Some(mode) = client_mode_arg(&settings) else {
+        return;
+    };
+    // "Status update: Connected"; "Disconnected" has no capital C.
+    let connected = run_warp(&["status"]).await.1.contains("Connected");
+    if let Ok(mut g) = st().lock() {
+        g.warp_client_prev = Some((mode.to_string(), connected));
+    }
+}
+
+/// Puts the Cloudflare app back in the mode it had before this app switched it to proxy mode.
+pub(super) async fn restore_client_mode() {
+    let Some((mode, connected)) = st().lock().ok().and_then(|mut g| g.warp_client_prev.take())
+    else {
+        return;
+    };
+    if !connected {
+        run_warp(&["disconnect"]).await;
+    }
+    run_warp(&["mode", &mode]).await;
+}
+
+/// Only a free registration is thrown away to get a new address. WARP+ and Teams (or an output
+/// this does not recognise) are the person's enrollment, so those rotate by reconnecting.
+fn registration_is_free(show: &str) -> bool {
+    show.lines().any(|l| {
+        let l = l.to_ascii_lowercase();
+        l.contains("account type") && l.contains("free")
+    })
+}
+
 pub(super) async fn new_warp_registration() -> (Value, Option<String>) {
     if should_warp_direct().await {
         return connect_builtin(true).await;
@@ -569,12 +650,14 @@ pub(super) async fn new_warp_registration() -> (Value, Option<String>) {
     }
     run_warp(&["disconnect"]).await;
     drop_gate_tunnels();
-    run_warp(&["registration", "delete"]).await;
-    for _ in 0..15 {
-        if !run_warp(&["registration", "show"]).await.0 {
-            break;
+    if registration_is_free(&run_warp(&["registration", "show"]).await.1) {
+        run_warp(&["registration", "delete"]).await;
+        for _ in 0..15 {
+            if !run_warp(&["registration", "show"]).await.0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
     }
     connect_warp().await
 }
@@ -617,7 +700,33 @@ pub(super) async fn rotate_warp() -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_log_line, handshake_unanswered};
+    use super::{
+        client_mode_arg, clean_log_line, handshake_unanswered, registration_is_free, warp_traced,
+    };
+
+    #[test]
+    fn any_warp_trace_but_off_counts() {
+        assert!(warp_traced("ip=1.2.3.4\nwarp=on\n"));
+        assert!(warp_traced("ip=1.2.3.4\nwarp=plus\n"));
+        assert!(!warp_traced("ip=1.2.3.4\nwarp=off\n"));
+        assert!(!warp_traced("ip=1.2.3.4\n"));
+    }
+
+    #[test]
+    fn only_free_registrations_are_deleted() {
+        assert!(registration_is_free("Account type: Free\nDevice ID: x"));
+        assert!(!registration_is_free("Account type: Unlimited\nDevice ID: x"));
+        assert!(!registration_is_free("Account type: Team\nOrganization: acme"));
+        assert!(!registration_is_free(""));
+    }
+
+    #[test]
+    fn the_app_mode_maps_back_to_a_cli_argument() {
+        assert_eq!(client_mode_arg("(user set)\tMode: Warp"), Some("warp"));
+        assert_eq!(client_mode_arg("Mode: WarpWithDnsOverHttps"), Some("warp+doh"));
+        assert_eq!(client_mode_arg("Mode: WarpProxy on port 40000"), None);
+        assert_eq!(client_mode_arg("nothing here"), None);
+    }
 
     #[test]
     fn log_lines_lose_debug_and_timestamp() {

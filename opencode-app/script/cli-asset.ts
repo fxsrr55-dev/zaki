@@ -66,7 +66,7 @@ export interface StagedCli {
 }
 
 /// Copies the built CLI into `targetDir` as `opencode-cli[.exe]` with its `opencode-cli.version`.
-/// Skips a target that already holds the same binary (the build wrote it there first).
+/// Skips a target that already holds the same binary (same size, not older than the source).
 /// Throws when no CLI was built: a package without one runs on the system CLI, which is not
 /// this source tree's.
 export async function stageCli(targetDir: string, options: { force?: boolean } = {}): Promise<StagedCli> {
@@ -79,11 +79,20 @@ export async function stageCli(targetDir: string, options: { force?: boolean } =
         "Build it first: cd packages/cli && bun run build --single --baseline",
     )
   }
-  if (options.force || !existsSync(dest)) {
+  if (options.force || isStale(source, dest)) {
     await copyFile(source, dest)
     if (process.platform !== "win32") await chmod(dest, 0o755)
   }
   const version = readCliVersion(dest)
   await writeFile(path.join(targetDir, "opencode-cli.version"), `${version}\n`)
   return { source, version }
+}
+
+// A rebuilt CLI differs in size or is newer than the staged copy; the same file never is.
+function isStale(source: string, dest: string) {
+  if (path.resolve(source) === path.resolve(dest)) return false
+  if (!existsSync(dest)) return true
+  const s = statSync(source)
+  const d = statSync(dest)
+  return s.size !== d.size || s.mtimeMs > d.mtimeMs
 }

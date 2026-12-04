@@ -8,6 +8,7 @@ use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const GATE_WAIT_MS: u64 = 75_000;
@@ -43,9 +44,18 @@ pub(super) fn run_clean(file: &str, args: &[&str], timeout_ms: u64) -> (bool, St
     }
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x0800_0000);
-    let Ok(mut child) = cmd.spawn() else {
-        return (false, String::new());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            if file == "curl" && e.kind() == std::io::ErrorKind::NotFound {
+                CURL_MISSING.store(true, Ordering::Relaxed);
+            }
+            return (false, String::new());
+        }
     };
+    if file == "curl" {
+        CURL_MISSING.store(false, Ordering::Relaxed);
+    }
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let ok = loop {
         match child.try_wait() {
@@ -83,6 +93,35 @@ pub(super) async fn run_clean_async(
     })
     .await
     .unwrap_or((false, String::new()))
+}
+
+static CURL_MISSING: AtomicBool = AtomicBool::new(false);
+
+/// The last try to start curl failed because it is not installed (or not on PATH).
+pub(super) fn curl_missing() -> bool {
+    CURL_MISSING.load(Ordering::Relaxed)
+}
+
+const IPIFY: &str = "https://api.ipify.org";
+
+/// The exit IP through `proxy` (none: direct): Cloudflare's trace, then ipify once if that fails.
+/// The `warp=` check stays on the Cloudflare trace (see `warp::trace_warp`).
+pub(super) async fn exit_ip(proxy: Option<&str>, secs: &str, timeout_ms: u64) -> Option<String> {
+    let mut args = vec!["-s", "-m", secs];
+    if let Some(p) = proxy {
+        args.extend_from_slice(&["-x", p]);
+    }
+    let (ok, out) = run_clean_async("curl", &[&args[..], &[super::TRACE]].concat(), timeout_ms).await;
+    if let Some(ip) = parse_trace_field(&out, "ip").filter(|_| ok) {
+        return Some(ip);
+    }
+    let (ok, out) = run_clean_async("curl", &[&args[..], &[IPIFY]].concat(), timeout_ms).await;
+    if ok { parse_ipify(&out) } else { None }
+}
+
+/// ipify answers with the bare address; anything else (an error page, a captive portal) is no IP.
+fn parse_ipify(out: &str) -> Option<String> {
+    out.trim().parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string())
 }
 
 pub(super) fn parse_trace_field(out: &str, key: &str) -> Option<String> {
@@ -140,13 +179,19 @@ pub(super) fn with_proxy_auth(head: &[u8], url: &url::Url) -> Vec<u8> {
     out
 }
 
+/// Tags each tracked tunnel so its copy loop can untrack it when it ends.
+fn next_stream_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 pub(super) fn drop_gate_tunnels() {
     let streams = if let Ok(mut g) = st().lock() {
         std::mem::take(&mut g.gate_streams)
     } else {
         Vec::new()
     };
-    for s in streams {
+    for (_, s) in streams {
         let _ = s.shutdown(Shutdown::Both);
     }
 }
@@ -160,7 +205,7 @@ pub(super) fn drop_tunnels(port: u16) {
     } else {
         Vec::new()
     };
-    for s in streams {
+    for (_, s) in streams {
         let _ = s.shutdown(Shutdown::Both);
     }
 }
@@ -193,6 +238,9 @@ fn handle_gate_client(mut client: TcpStream) {
     }
     let _ = client.set_read_timeout(None);
     let req_head = &head[..n];
+    // Only a CONNECT is safe to replay: nothing reached the site yet. A plain http:// request goes
+    // out once, since a retry could send a POST twice or swallow the site's own 5xx.
+    let is_connect = req_head.starts_with(b"CONNECT ");
     let deadline = Instant::now() + Duration::from_millis(GATE_WAIT_MS);
     while Instant::now() < deadline {
         let Some(target) = upstream_url().and_then(|u| url::Url::parse(&u).ok()) else {
@@ -212,36 +260,41 @@ fn handle_gate_client(mut client: TcpStream) {
         let _ = up.set_read_timeout(Some(Duration::from_secs(10)));
         let payload = with_proxy_auth(req_head, &target);
         if up.write_all(&payload).is_err() {
+            if !is_connect {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(400));
             continue;
         }
         let mut reply = [0u8; 4096];
-        let Ok(rn) = up.read(&mut reply) else {
-            std::thread::sleep(Duration::from_millis(400));
-            continue;
-        };
-        if rn == 0 {
-            std::thread::sleep(Duration::from_millis(400));
-            continue;
-        }
-        let head_str = String::from_utf8_lossy(&reply[..rn.min(12)]);
-        if head_str.starts_with("HTTP/1.") && head_str.as_bytes().get(9) == Some(&b'5') {
-            std::thread::sleep(Duration::from_millis(400));
-            continue;
+        let mut rn = 0;
+        if is_connect {
+            let Ok(got) = up.read(&mut reply) else {
+                std::thread::sleep(Duration::from_millis(400));
+                continue;
+            };
+            if got == 0 {
+                std::thread::sleep(Duration::from_millis(400));
+                continue;
+            }
+            let head_str = String::from_utf8_lossy(&reply[..got.min(12)]);
+            if head_str.starts_with("HTTP/1.") && head_str.as_bytes().get(9) == Some(&b'5') {
+                std::thread::sleep(Duration::from_millis(400));
+                continue;
+            }
+            rn = got;
         }
         let _ = up.set_read_timeout(None);
         let _ = up.set_write_timeout(None);
         if client.write_all(&reply[..rn]).is_err() {
             return;
         }
+        let id = next_stream_id();
         if let (Ok(c_keep), Ok(u_keep)) = (client.try_clone(), up.try_clone())
             && let Ok(mut g) = st().lock()
         {
-            if g.gate_streams.len() > 512 {
-                g.gate_streams.clear();
-            }
-            g.gate_streams.push(c_keep);
-            g.gate_streams.push(u_keep);
+            g.gate_streams.push((id, c_keep));
+            g.gate_streams.push((id, u_keep));
         }
         let (Ok(mut cr), Ok(mut uw)) = (client.try_clone(), up.try_clone()) else {
             return;
@@ -254,8 +307,12 @@ fn handle_gate_client(mut client: TcpStream) {
         let _ = client.shutdown(Shutdown::Both);
         let _ = up.shutdown(Shutdown::Both);
         let _ = t1.join();
+        if let Ok(mut g) = st().lock() {
+            g.gate_streams.retain(|(i, _)| *i != id);
+        }
         return;
     }
+    let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
 }
 
 /// Lists the bridge as running and starts its accept loop. The loop polls the registry instead of
@@ -320,15 +377,11 @@ fn handle_socks_client(mut client: TcpStream, local_port: u16, is_tor: bool) {
     let _ = client.set_read_timeout(None);
     let text = String::from_utf8_lossy(&head[..n]);
     let Some(rest) = text.strip_prefix("CONNECT ") else {
+        // shortcut: plain http:// is refused, not forwarded through SOCKS; forward it if clients need it.
+        let _ = client.write_all(b"HTTP/1.1 501 Not Implemented\r\nContent-Length: 0\r\n\r\n");
         return;
     };
-    let Some(addr) = rest.split_whitespace().next() else {
-        return;
-    };
-    let Some((host, port_s)) = addr.rsplit_once(':') else {
-        return;
-    };
-    let Ok(port) = port_s.parse::<u16>() else {
+    let Some(target) = rest.split_whitespace().next().and_then(socks_addr) else {
         return;
     };
     let hold_ms = if is_tor { TOR_HOLD_MS } else { 0 };
@@ -402,13 +455,8 @@ fn handle_socks_client(mut client: TcpStream, local_port: u16, is_tor: bool) {
         } else if rep[1] != 0 {
             return;
         }
-        let host_bytes = host.as_bytes();
-        if host_bytes.len() > 255 {
-            return;
-        }
-        let mut req = vec![5, 1, 0, 3, host_bytes.len() as u8];
-        req.extend_from_slice(host_bytes);
-        req.extend_from_slice(&port.to_be_bytes());
+        let mut req = vec![5, 1, 0];
+        req.extend_from_slice(&target);
         if up.write_all(&req).is_err() {
             return;
         }
@@ -441,15 +489,13 @@ fn handle_socks_client(mut client: TcpStream, local_port: u16, is_tor: bool) {
         {
             return;
         }
+        let id = next_stream_id();
         if let (Ok(c_keep), Ok(u_keep)) = (client.try_clone(), up.try_clone())
             && let Ok(mut g) = st().lock()
         {
             let vec = g.bridge_streams.entry(local_port).or_default();
-            if vec.len() > 512 {
-                vec.clear();
-            }
-            vec.push(c_keep);
-            vec.push(u_keep);
+            vec.push((id, c_keep));
+            vec.push((id, u_keep));
         }
         let (Ok(mut cr), Ok(mut uw)) = (client.try_clone(), up.try_clone()) else {
             return;
@@ -462,8 +508,35 @@ fn handle_socks_client(mut client: TcpStream, local_port: u16, is_tor: bool) {
         let _ = client.shutdown(Shutdown::Both);
         let _ = up.shutdown(Shutdown::Both);
         let _ = t1.join();
+        if let Ok(mut g) = st().lock()
+            && let Some(vec) = g.bridge_streams.get_mut(&local_port)
+        {
+            vec.retain(|(i, _)| *i != id);
+        }
         return;
     }
+}
+
+/// The SOCKS5 address (type, address, port) of a CONNECT target `host:port`. An IPv6 literal
+/// (`[::1]:443`) goes as an address without its brackets; anything else goes as a name.
+fn socks_addr(addr: &str) -> Option<Vec<u8>> {
+    let (host, port_s) = addr.rsplit_once(':')?;
+    let port = port_s.parse::<u16>().ok()?;
+    let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
+    let mut out = if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
+        let mut v = vec![4];
+        v.extend_from_slice(&ip.octets());
+        v
+    } else {
+        if host.len() > 255 {
+            return None;
+        }
+        let mut v = vec![3, host.len() as u8];
+        v.extend_from_slice(host.as_bytes());
+        v
+    };
+    out.extend_from_slice(&port.to_be_bytes());
+    Some(out)
 }
 
 pub(super) fn native_dir() -> Option<PathBuf> {
@@ -504,5 +577,27 @@ pub(super) fn ensure_proxy_gate_for_mode(mode: &str) {
         spawn_proxy_gate(GATE_PORT);
     } else if mode == "SOCKS" {
         spawn_socks_bridge(SOCKS_HTTP, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_ipify, socks_addr};
+
+    #[test]
+    fn ipify_answer_must_be_an_ip() {
+        assert_eq!(parse_ipify("203.0.113.7
+").as_deref(), Some("203.0.113.7"));
+        assert_eq!(parse_ipify("2001:db8::1").as_deref(), Some("2001:db8::1"));
+        assert_eq!(parse_ipify("<html>blocked</html>"), None);
+        assert_eq!(parse_ipify(""), None);
+    }
+
+    #[test]
+    fn connect_targets_become_socks_addresses() {
+        assert_eq!(socks_addr("[::1]:443"), Some([&[4u8][..], &[0; 15], &[1, 1, 187]].concat()));
+        assert_eq!(socks_addr("a.io:80"), Some(vec![3, 4, b'a', b'.', b'i', b'o', 0, 80]));
+        assert_eq!(socks_addr("a.io"), None);
+        assert_eq!(socks_addr("a.io:x"), None);
     }
 }

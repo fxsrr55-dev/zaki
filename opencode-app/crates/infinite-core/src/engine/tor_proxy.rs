@@ -80,17 +80,7 @@ fn tor_exe() -> String {
 async fn tor_ip() -> Option<String> {
     // Same SOCKS name as the bridge, so this reads the exit the chats use.
     let socks = format!("socks5h://{}:x@127.0.0.1:{TOR_SOCKS}", super::tor_user());
-    let (ok, out) = run_clean_async(
-        "curl",
-        &["-s", "-m", "6", "-x", &socks, super::TRACE],
-        8_000,
-    )
-    .await;
-    if ok {
-        parse_trace_field(&out, "ip")
-    } else {
-        None
-    }
+    super::net::exit_ip(Some(&socks), "6", 8_000).await
 }
 
 pub(super) async fn start_tor() -> Value {
@@ -312,13 +302,7 @@ pub(super) async fn proxy_works(p: &str) -> bool {
 }
 
 async fn exit_ip(p: &str) -> Option<String> {
-    let (ok, out) =
-        run_clean_async("curl", &["-s", "-m", "10", "-x", p, super::TRACE], 12_000).await;
-    if ok {
-        parse_trace_field(&out, "ip")
-    } else {
-        None
-    }
+    super::net::exit_ip(Some(p), "10", 12_000).await
 }
 
 fn has_ip_port(text: &str) -> bool {
@@ -354,7 +338,8 @@ fn custom_list() -> Vec<String> {
         .as_deref()
         .unwrap_or("")
         .split('\n')
-        .filter(|x| !x.is_empty())
+        // A list saved before https:// was refused may still hold one; the gate cannot speak TLS to it.
+        .filter(|x| !x.is_empty() && !x.to_ascii_lowercase().starts_with("https://"))
         .map(ToOwned::to_owned)
         .collect()
 }

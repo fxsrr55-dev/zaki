@@ -99,6 +99,7 @@ fn run(product: &win_install::Product) -> i32 {
     if a.wait != 0 && !wait_for_exit(a.wait) {
         log(&format!("process {} didn't exit; nothing changed", a.wait));
         super::windows::receipt::record_apply_failure(&a.updates, &a.version, "the previous process did not exit");
+        start(&a, &log);
         return 1;
     }
     log(&format!("process {} exited", a.wait));
@@ -125,6 +126,7 @@ fn run(product: &win_install::Product) -> i32 {
     if !super::windows::bundle::matches_id(&a.root, &expected) {
         log("could not confirm the staged bundle at the install path");
         super::windows::receipt::record_apply_failure(&a.updates, &a.version, "staged bundle was not confirmed at the install path");
+        start(&a, &log);
         return 1;
     }
     super::windows::receipt::clear_apply_failure(&a.updates);

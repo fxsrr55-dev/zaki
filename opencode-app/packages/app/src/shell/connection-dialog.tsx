@@ -42,7 +42,7 @@ export function ConnectionDialog(props: { autostart?: boolean }) {
     }
     setState({ busy: false })
     window.dispatchEvent(new Event("infinite-connection"))
-    await refresh()
+    await refresh().catch(() => {})
   }
 
   const stop = async () => {
@@ -56,7 +56,7 @@ export function ConnectionDialog(props: { autostart?: boolean }) {
     }
     setState({ stopping: false })
     window.dispatchEvent(new Event("infinite-connection"))
-    await refresh()
+    await refresh().catch(() => {})
   }
 
   const use = async (row: Row) => {
@@ -71,13 +71,15 @@ export function ConnectionDialog(props: { autostart?: boolean }) {
       setState({ ok: false, message: error instanceof Error ? error.message : String(error) })
     }
     setState({ busy: false })
-    await refresh()
+    await refresh().catch(() => {})
   }
 
   onMount(() => {
-    void refresh().then(() => {
-      if (props.autostart) void fix(true)
-    })
+    void refresh()
+      .catch(() => {})
+      .finally(() => {
+        if (props.autostart) void fix(true)
+      })
   })
 
   const shown = () => state.rows.filter((row) => advancedMode() || !row.advanced)

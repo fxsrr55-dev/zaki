@@ -36,7 +36,7 @@ spawnSync(
 )
 
 await mkdir(installDir, { recursive: true })
-for (const entry of ["opencode-desktop.exe", "opencode-cli.exe", "opencode-cli.version", "provider-profile.json", "resources"]) {
+for (const entry of ["opencode-desktop.exe", "opencode-cli.exe", "opencode-cli.version", "provider-profile.json", "resources", "agents"]) {
   const src = path.join(stageDir, entry)
   const dest = path.join(installDir, entry)
   if (!existsSync(src)) continue

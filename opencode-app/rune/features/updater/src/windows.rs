@@ -443,6 +443,10 @@ impl Windows {
         let staged = self.staged.lock().ok().and_then(|s| s.as_ref().map(|s| (s.version.clone(), s.sha256.clone(), s.dir.clone()))).ok_or_else(|| "No staged update ready to install.".to_owned())?;
         let (version, sha256, dir) = staged;
         if receipt::at(&self.root).is_some_and(|r| r.version == version && r.sha256 == sha256) {
+            // No helper starts: a restart's caller would quit and nothing would relaunch the app.
+            if relaunch {
+                return Err(format!("{version} is already installed; quit and reopen OpenCode to use it."));
+            }
             return Ok(());
         }
         self.verify_quick(&dir)?;

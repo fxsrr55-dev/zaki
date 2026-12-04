@@ -138,9 +138,13 @@ export function useUsageExceededDialogs(input?: {
     else if (goUpsellInit instanceof Promise) void goUpsellInit.then(() => show(evt))
   }
 
+  // Recovery is app-wide, so it ends when the session that started it resumes, even if another one is open by then.
+  let recoveringSession: string | undefined
   onCleanup(
     sdk().event.on("session.step.started", (evt) => {
-      if (evt.data.sessionID === params.id) setRecovering(false)
+      if (evt.data.sessionID !== recoveringSession) return
+      recoveringSession = undefined
+      setRecovering(false)
     }),
   )
 
@@ -148,7 +152,10 @@ export function useUsageExceededDialogs(input?: {
     sdk().event.on("session.step.failed", (evt) => {
       // The renderer is the one place that surely sees the limit; the desktop side rotates the IP and resumes.
       if (autoRotate() && evt.data.error.type === "provider.free-limit") {
-        if (evt.data.sessionID === params.id) setRecovering(true)
+        if (evt.data.sessionID === params.id) {
+          recoveringSession = evt.data.sessionID
+          setRecovering(true)
+        }
         void platform.infinite?.autoRotate(evt.data.sessionID)
       }
       if (evt.data.sessionID !== params.id || dialog.active) return
