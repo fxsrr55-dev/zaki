@@ -280,9 +280,6 @@ fn quit_last() {
     crate::surfaces::infinite::shutdown();
     // Run plugin `App.BeforeQuit` / `ctx.Disposing("quit")`, flush detached spawns, and clean temp dirs.
     plugin_host::finish_app_quit();
-    // Release waiters on local server startup and stop the local daemon when the user turned
-    // off "Keep running in the background" (`opencode#66499`).
-    servers::sidecar::shutdown_on_quit(background_notice::should_stop_service_on_quit());
     // First, so its threads have left their writes by the time the process ends.
     browser_pane::installer::quit();
     #[cfg(feature = "office")]
@@ -291,6 +288,10 @@ fn quit_last() {
     // Landed and closed: the file's lock goes before the update helper takes over.
     storage::close();
     rune::marks::mark("storage.flushed");
+    // Release waiters on local server startup and stop the local daemon when the user turned
+    // off "Keep running in the background" (`opencode#66499`). After storage closes: stopping
+    // can wait up to ~10 s for the service to exit, and the database must be saved by then.
+    servers::sidecar::shutdown_on_quit(background_notice::should_stop_service_on_quit());
     // Nothing of the app's is left to lose: whatever the rest waits on, the process ends within
     // 2 s, saying what it waited for. A training build (`apps/desktop/scripts/pgo.ps1`) writes ~50 MB of counts
     // last; on a loaded machine that outlasted 2 s and left truncated, unmergeable files. A macOS

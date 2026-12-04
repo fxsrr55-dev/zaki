@@ -169,8 +169,14 @@ export function InfiniteBar() {
     run(`Changing the IP (${label})…`, async () => {
       const applied = await infinite!.setMode(next)
       addHistory({ mode: next, ok: applied.ok, ip: applied.ip })
-      if (applied.ok) setMode(next)
-      else setSelected(mode()) // the highlight goes back to the mode that is still in place
+      if (applied.ok) {
+        setMode(next)
+        return applied
+      }
+      // The engine may already have saved the new mode: show what it holds now, and Auto if Auto is still on.
+      const [now, options] = await Promise.all([infinite!.getMode(), infinite!.getOptions()])
+      setMode(now)
+      setSelected(options.autoRoute ? "AUTO" : now)
       return applied
     })
 

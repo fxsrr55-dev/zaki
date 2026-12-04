@@ -82,7 +82,11 @@ export function AgentsMdDialog() {
                 type='button'
                 class={chip(state.saved.enabled)}
                 disabled={state.busy}
-                onClick={() => void run(() => infinite!.agentsMdSetEnabled(!state.saved.enabled))}
+                onClick={() => {
+                  // Turning it on or off keeps the edits not saved yet.
+                  const draft = state.draft
+                  void run(() => infinite!.agentsMdSetEnabled(!state.saved.enabled)).then(() => setState('draft', draft))
+                }}
               >
                 {state.saved.enabled ? 'On' : 'Off'}
               </button>

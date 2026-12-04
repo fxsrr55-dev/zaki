@@ -626,6 +626,15 @@ pub(super) fn stop(file: &Path, pty: PtyMode, timing: EnsureTiming) -> Result<()
         _ => pty_handoff::clear(file),
     }
     if let Some(info) = info {
+        // A definite answer that isn't this service (refused, wrong pid/version) means the file is
+        // stale and `info.pid` may be reused by an unrelated process: drop the file, kill nothing.
+        // A timeout still terminates, as an unresponsive service can't confirm its pid.
+        if let (None, false) = probe_result(&info, timing.request_timeout) {
+            if read_info(file).is_some_and(|latest| same_info(&latest, &info)) {
+                let _ = std::fs::remove_file(file);
+            }
+            return Ok(());
+        }
         terminate(file, &info, timing)?;
     }
     Ok(())

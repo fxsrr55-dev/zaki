@@ -1077,7 +1077,7 @@ fn advanced_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         socks_actions = socks_actions.child(text(msg.clone()).font(SMALL).color(p.muted));
     }
 
-    let mut chain_actions = row()
+    let used_ips_actions = row()
         .w_full()
         .gap(10.0)
         .wrap()
@@ -1098,9 +1098,6 @@ fn advanced_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
             })
             .build(kit(p)),
         );
-    if let Some(msg) = &st.chain_note {
-        chain_actions = chain_actions.child(text(msg.clone()).font(SMALL).color(p.muted));
-    }
 
     let mut vpn_actions = row().w_full().gap(10.0).wrap().center_y().child(
         chip::<H>(p, "inf-vpn-save", "Save", true, busy, "").on_press_tx(|s: &mut H, tx: &mut Tx| {
@@ -1199,13 +1196,13 @@ fn advanced_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         ))
         .child(card_box(
             p,
-            "inf-card-chain",
+            "inf-card-used-ips",
             "Used IPs",
             "Moving to another route when this one runs out of clean IPs is what Auto does.",
             col()
                 .w_full()
                 .gap(10.0)
-                .child(chain_actions)
+                .child(used_ips_actions)
                 .child(text("A rotation never hands out an IP this run already used. Short lists start over on their own once every entry was used; forget them here to allow a known good one right away.").font(SMALL).color(p.muted).w_full().wrap()),
         ))
         .child(card_box(

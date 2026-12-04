@@ -28,7 +28,10 @@ describe("runeToolPlan", () => {
     expect(plan.missing).toEqual([])
     expect(plan.copies).toEqual([
       { from: path.join(resources, "tor"), to: "tor" },
-      { from: path.join(resources, "bin"), to: "bin" },
+      ...["wireproxy.exe", "psiphon-tunnel-core.exe", "lantern-radiance.exe"].map((tool) => ({
+        from: path.join(resources, "bin", tool),
+        to: path.join("bin", tool),
+      })),
     ])
     await rm(resources, { recursive: true, force: true })
   })
@@ -51,11 +54,15 @@ describe("runeToolPlan", () => {
   test("linux borrows the system Tor and only needs its own tunnel", async () => {
     const resources = await scratch()
     await touch(path.join(resources, "bin", "wireproxy-linux-arm64"))
+    await touch(path.join(resources, "bin", "wireproxy.exe"))
 
     const plan = runeToolPlan("linux", resources, "arm64")
 
     expect(plan.missing).toEqual([])
-    expect(plan.copies).toEqual([{ from: path.join(resources, "bin"), to: "bin" }])
+    // Other platforms' helpers in the same folder stay out of the package.
+    expect(plan.copies).toEqual([
+      { from: path.join(resources, "bin", "wireproxy-linux-arm64"), to: path.join("bin", "wireproxy-linux-arm64") },
+    ])
     await rm(resources, { recursive: true, force: true })
   })
 })

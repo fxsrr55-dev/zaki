@@ -185,7 +185,6 @@ pub struct InfiniteState {
     pub proxy_note: Option<(bool, String)>,
     pub rotate_url_note: Option<String>,
     pub socks_note: Option<String>,
-    pub chain_note: Option<String>,
     pub vpn_note: Option<String>,
     pub bg_image: Option<rune::Image>,
     /// A looping, muted movie behind the window, when the background is an mp4/mov file.
@@ -197,7 +196,6 @@ pub struct InfiniteState {
     pub proxy_input: TextEdit,
     pub rotate_url_input: TextEdit,
     pub socks_input: TextEdit,
-    pub chain_input: TextEdit,
     pub vpn_locations_input: TextEdit,
     pub deepai_key_input: TextEdit,
     pub omniroute_url_input: TextEdit,
@@ -265,7 +263,6 @@ impl Default for InfiniteState {
             proxy_note: None,
             rotate_url_note: None,
             socks_note: None,
-            chain_note: None,
             vpn_note: None,
             bg_image: None,
             bg_video: None,
@@ -276,10 +273,9 @@ impl Default for InfiniteState {
             proxy_input: TextEdit::new(""),
             rotate_url_input: TextEdit::new(""),
             socks_input: TextEdit::new(""),
-            chain_input: TextEdit::new(""),
             vpn_locations_input: TextEdit::new(""),
             deepai_key_input: TextEdit::new(""),
-            omniroute_url_input: TextEdit::new("https://omniroute.jekooo.dpdns.org/v1"),
+            omniroute_url_input: TextEdit::new(""),
             omniroute_key_input: TextEdit::new(""),
             modal_w_input: TextEdit::new(&(look.modal_w as u32).to_string()),
             modal_h_input: TextEdit::new(&(look.modal_h as u32).to_string()),
@@ -420,7 +416,6 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 custom,
                 rotate_url,
                 socks,
-                chain,
                 vpn_locations,
                 warp_engine,
                 burned,
@@ -445,7 +440,6 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.proxy_input = TextEdit::new(&custom);
                 st.rotate_url_input = TextEdit::new(&rotate_url);
                 st.socks_input = TextEdit::new(&socks);
-                st.chain_input = TextEdit::new(&chain);
                 st.vpn_locations_input = TextEdit::new(&vpn_locations);
                 st.status_ok = Some(ok);
                 st.status_message = message;
@@ -464,6 +458,16 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.last_token_poll = now;
                 st.last_ip_poll = now;
             }
+            // Started before a Stop: the view already moved on, but the route it left is real.
+            worker::WorkerMsg::ModeResult { generation, selected, mode, ip, .. }
+                if generation != worker::action_gen() =>
+            {
+                st.selected = selected;
+                st.mode = mode;
+                if !ip.is_empty() {
+                    st.current_ip = ip;
+                }
+            }
             worker::WorkerMsg::ModeResult {
                 selected,
                 mode,
@@ -472,6 +476,7 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 ip,
                 needs_restart,
                 history,
+                generation: _,
             } => {
                 st.busy = false;
                 st.recovering = false;
@@ -508,27 +513,30 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 custom,
                 rotate_url,
                 socks,
-                chain,
                 vpn_locations,
                 warp_engine,
                 burned,
                 message,
                 ok,
+                toggle,
             } => {
                 st.busy = false;
                 st.auto_rotate = auto_rotate;
                 st.fast_rotate = fast_rotate;
                 st.warp_engine = warp_engine;
                 st.burned_count = burned;
+                st.status_ok = Some(ok);
+                st.status_message = message;
+                // A toggle saved only its flag: the text boxes keep what is being typed.
+                if toggle {
+                    continue;
+                }
                 st.attempts_input = TextEdit::new(&attempts.to_string());
                 st.country_input = TextEdit::new(&country);
                 st.proxy_input = TextEdit::new(&custom);
                 st.rotate_url_input = TextEdit::new(&rotate_url);
                 st.socks_input = TextEdit::new(&socks);
-                st.chain_input = TextEdit::new(&chain);
                 st.vpn_locations_input = TextEdit::new(&vpn_locations);
-                st.status_ok = Some(ok);
-                st.status_message = message;
             }
             worker::WorkerMsg::StatusRefreshed {
                 provider_status,
@@ -657,9 +665,29 @@ fn options_snapshot(st: &InfiniteState) -> worker::SaveOptionsInput {
         custom: st.proxy_input.text.clone(),
         rotate_url: st.rotate_url_input.text.clone(),
         socks: st.socks_input.text.clone(),
-        chain: st.chain_input.text.clone(),
         vpn_locations: st.vpn_locations_input.text.clone(),
         warp_engine: st.warp_engine.clone(),
+        toggle: false,
+    }
+}
+
+/// What the engine has saved: a toggle changes only its own field on top of it, so half-typed
+/// text in the Settings boxes is not saved along with it.
+#[cfg(not(target_arch = "wasm32"))]
+fn saved_options() -> worker::SaveOptionsInput {
+    let o = infinite_core::engine::get_options().unwrap_or(Value::Null);
+    let text = |key: &str| o[key].as_str().unwrap_or("").to_string();
+    worker::SaveOptionsInput {
+        auto: o["auto"].as_bool().unwrap_or(true),
+        fast: o["fast"].as_bool().unwrap_or(false),
+        attempts: o["attempts"].as_i64().unwrap_or(20),
+        country: text("country"),
+        custom: text("custom"),
+        rotate_url: text("rotateUrl"),
+        socks: text("socks"),
+        vpn_locations: text("vpnLocations"),
+        warp_engine: o["warpEngine"].as_str().unwrap_or("auto").to_string(),
+        toggle: true,
     }
 }
 
@@ -685,8 +713,8 @@ pub fn rotate_now(host: &mut dyn InfiniteHost) {
     }
     st.busy = true;
     st.status_message = "Rotating IP…".into();
-    let mode = st.mode.clone();
-    worker::spawn_rotate(st.tx.clone(), waker, mode);
+    // The engine's New IP path: it remembers the address and keeps Auto showing as Auto.
+    worker::spawn_new_ip(st.tx.clone(), waker);
 }
 
 /// "New IP": one press, same mode, a different exit address. The session is never touched.
@@ -738,8 +766,13 @@ pub fn check_ip_now(host: &mut dyn InfiniteHost) {
 pub fn toggle_auto_rotate(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
+    st.busy = true;
     st.auto_rotate = !st.auto_rotate;
-    let snap = options_snapshot(st);
+    let mut snap = saved_options();
+    snap.auto = st.auto_rotate;
     worker::spawn_save_options(st.tx.clone(), waker, snap);
 }
 
@@ -747,8 +780,13 @@ pub fn toggle_auto_rotate(host: &mut dyn InfiniteHost) {
 pub fn toggle_fast_rotate(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
+    st.busy = true;
     st.fast_rotate = !st.fast_rotate;
-    let snap = options_snapshot(st);
+    let mut snap = saved_options();
+    snap.fast = st.fast_rotate;
     worker::spawn_save_options(st.tx.clone(), waker, snap);
 }
 
@@ -756,13 +794,18 @@ pub fn toggle_fast_rotate(host: &mut dyn InfiniteHost) {
 pub fn set_warp_engine(host: &mut dyn InfiniteHost, engine: &str) {
     let waker = host.waker();
     let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
+    st.busy = true;
     st.warp_engine = engine.to_string();
     st.warp_note = Some(match engine {
         "builtin" => "Built-in tunnel selected. Pick WARP in the bottom bar to use it.".into(),
         "client" => "Cloudflare app selected. It is used when installed; otherwise the built-in tunnel is used.".into(),
         _ => "Saved. The app is used when it is installed, the tunnel otherwise.".into(),
     });
-    let snap = options_snapshot(st);
+    let mut snap = saved_options();
+    snap.warp_engine = st.warp_engine.clone();
     worker::spawn_save_options(st.tx.clone(), waker, snap);
 }
 
@@ -770,6 +813,9 @@ pub fn set_warp_engine(host: &mut dyn InfiniteHost, engine: &str) {
 pub fn save_proxies_section(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
     st.busy = true;
     let count = st.proxy_input.text.lines().filter(|l| !l.trim().is_empty()).count();
     st.proxy_note = Some((
@@ -788,6 +834,9 @@ pub fn save_proxies_section(host: &mut dyn InfiniteHost) {
 pub fn save_rotate_url_section(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
     st.busy = true;
     let trimmed = st.rotate_url_input.text.trim().to_string();
     st.rotate_url_input = TextEdit::new(&trimmed);
@@ -800,6 +849,9 @@ pub fn save_rotate_url_section(host: &mut dyn InfiniteHost) {
 pub fn save_socks_section(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
     st.busy = true;
     let count = st.socks_input.text.lines().filter(|l| !l.trim().is_empty()).count();
     st.socks_note = Some(if count == 0 {
@@ -815,6 +867,9 @@ pub fn save_socks_section(host: &mut dyn InfiniteHost) {
 pub fn save_vpn_section(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
     st.busy = true;
     st.vpn_note = Some("Saved.".into());
     let snap = options_snapshot(st);
@@ -825,6 +880,9 @@ pub fn save_vpn_section(host: &mut dyn InfiniteHost) {
 pub fn save_text_options(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
     st.busy = true;
     let snap = options_snapshot(st);
     worker::spawn_save_options(st.tx.clone(), waker, snap);
@@ -1029,6 +1087,9 @@ pub fn apply_fonts(host: &mut dyn InfiniteHost, tx: &mut Tx) {
 pub fn save_country(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
     let raw = st.country_input.text.trim().to_ascii_uppercase();
     if !raw.is_empty() && !(raw.len() == 2 && raw.bytes().all(|b| b.is_ascii_uppercase())) {
         st.country_note = Some("Use two letters, like ES.".into());
@@ -1040,6 +1101,7 @@ pub fn save_country(host: &mut dyn InfiniteHost) {
     } else {
         format!("Exit country set to {raw}.")
     });
+    st.busy = true;
     let snap = options_snapshot(st);
     worker::spawn_save_options(st.tx.clone(), waker, snap);
 }

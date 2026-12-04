@@ -9,7 +9,7 @@ export type RuneToolPlan = { copies: RuneToolCopy[]; missing: string[] }
 // Tor, the WARP tunnel and Psiphon ship beside the app as plain binaries: the engine looks for
 // <exe dir>/resources/tor/Tor/tor.exe and <exe dir>/resources/bin/{wireproxy,psiphon-tunnel-core,lantern-radiance}[.exe].
 // The Electron package stages them through electron-builder.config.ts; the Rune package copies the
-// whole bin folder itself, or Tor, built-in WARP and Psiphon fail at connect time with "missing from
+// target platform's helpers itself, or Tor, built-in WARP and Psiphon fail at connect time with "missing from
 // this build".
 export function runeToolPlan(platform: NodeJS.Platform, resources: string, arch: string): RuneToolPlan {
   const copies: RuneToolCopy[] = []
@@ -31,7 +31,8 @@ export function runeToolPlan(platform: NodeJS.Platform, resources: string, arch:
         ? ["wireproxy-linux-" + arch]
         : ["wireproxy-darwin-" + arch]
   const absent = tools.map((tool) => path.join(resources, "bin", tool)).filter((file) => !existsSync(file))
-  if (absent.length === 0) copies.push({ from: path.join(resources, "bin"), to: "bin" })
+  // Only this platform's helpers: the bin folder also holds every other OS/arch build.
+  if (absent.length === 0) copies.push(...tools.map((tool) => ({ from: path.join(resources, "bin", tool), to: path.join("bin", tool) })))
   else missing.push(...absent)
 
   return { copies, missing }

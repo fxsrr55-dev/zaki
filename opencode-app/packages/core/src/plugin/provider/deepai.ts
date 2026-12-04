@@ -380,7 +380,8 @@ export const DeepAIPlugin = define({
         }
         if (event.response.status !== 402 && event.response.status !== 429) return
         const body = yield* Effect.promise(() => event.response.clone().text().catch(() => ""))
-        if (!/theos|allowance|limit|quota/i.test(body)) return
+        // A bare 429 "rate limit" is a slow-down, not a spent allowance.
+        if (event.response.status !== 402 && !/theos|allowance|quota/i.test(body)) return
         event.response = Response.json(
           { error: { code: "FreeUsageLimitError", type: "quota_exceeded", message: "DeepAI allowance spent." } },
           { status: 402 },

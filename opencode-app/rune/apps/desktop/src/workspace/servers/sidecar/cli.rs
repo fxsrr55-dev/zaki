@@ -313,7 +313,7 @@ fn bundled_version(bundled: &Path) -> Result<String, String> {
 
 fn run_version(binary: &Path) -> Result<String, String> {
     let mut cmd = Command::new(binary);
-    cmd.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -260,7 +260,6 @@ pub enum WorkerMsg {
         custom: String,
         rotate_url: String,
         socks: String,
-        chain: String,
         vpn_locations: String,
         warp_engine: String,
         burned: usize,
@@ -281,6 +280,8 @@ pub enum WorkerMsg {
         ip: String,
         needs_restart: bool,
         history: Vec<HistoryEntry>,
+        /// `action_gen()` when the action started; Stop makes older results stale.
+        generation: u64,
     },
     IpChecked {
         ok: bool,
@@ -295,12 +296,12 @@ pub enum WorkerMsg {
         custom: String,
         rotate_url: String,
         socks: String,
-        chain: String,
         vpn_locations: String,
         warp_engine: String,
         burned: usize,
         message: String,
         ok: bool,
+        toggle: bool,
     },
     StatusRefreshed {
         provider_status: Value,
@@ -488,7 +489,6 @@ pub fn spawn_boot(
         let custom = opts["custom"].as_str().unwrap_or("").to_string();
         let rotate_url = opts["rotateUrl"].as_str().unwrap_or("").to_string();
         let socks = opts["socks"].as_str().unwrap_or("").to_string();
-        let chain = opts["chain"].as_str().unwrap_or("").to_string();
         let vpn_locations = opts["vpnLocations"].as_str().unwrap_or("").to_string();
         let warp_engine = opts["warpEngine"].as_str().unwrap_or("auto").to_string();
         let burned = opts["burned"].as_u64().unwrap_or(0) as usize;
@@ -530,7 +530,6 @@ pub fn spawn_boot(
                 custom,
                 rotate_url,
                 socks,
-                chain,
                 vpn_locations,
                 warp_engine,
                 burned,
@@ -547,47 +546,122 @@ pub fn spawn_boot(
     });
 }
 
+/// Bumped by Stop: a connection action started before it reports nothing, so its late result
+/// cannot overwrite what the view shows after the stop.
+static ACTION_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn action_gen() -> u64 {
+    ACTION_GEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The engine lock the Electron app and the auto-rotate watch take too: while a button's action
+/// holds it, a background rotation skips instead of switching under it. Released on drop.
+struct EngineLock(f64);
+
+/// Button actions of this app holding the engine lock right now; Stop leaves their lock alone.
+static HELD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+impl Drop for EngineLock {
+    fn drop(&mut self) {
+        let _ = infinite_core::engine::unlock_epoch(self.0);
+        HELD.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn engine_lock(by: &str) -> Option<EngineLock> {
+    let epoch = infinite_core::engine::lock(Some(by.into()), None).ok()?.as_f64()?;
+    HELD.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    Some(EngineLock(epoch))
+}
+
+fn current_mode() -> String {
+    infinite_core::engine::get_mode()
+        .ok()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_else(|| "NONE".into())
+}
+
+/// Another action holds the lock: nothing changed, so the view keeps the route it shows.
+fn send_locked(tx: &mpsc::Sender<WorkerMsg>, waker: &Option<Waker>, generation: u64) {
+    let holder = infinite_core::engine::lock_holder(None)
+        .ok()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_default();
+    let mode = current_mode();
+    send_wake(
+        tx,
+        waker,
+        WorkerMsg::ModeResult {
+            selected: if auto_route() { "AUTO".into() } else { mode.clone() },
+            mode,
+            ok: false,
+            message: format!("Another action is still running: {holder}."),
+            ip: String::new(),
+            needs_restart: false,
+            history: Vec::new(),
+            generation,
+        },
+    );
+}
+
+/// Auto lives in the engine, shared with the Electron app: WARP, Psiphon, Lantern, in that order,
+/// and Direct when none connects. `prefix` (a failed pick's message) goes before Auto's answer.
+async fn send_auto(tx: &mpsc::Sender<WorkerMsg>, waker: &Option<Waker>, generation: u64, prefix: String) {
+    let v = infinite_core::engine::auto_connect().await.unwrap_or(Value::Null);
+    let mode = v["mode"].as_str().unwrap_or("NONE").to_string();
+    let ok = v["ok"].as_bool().unwrap_or(false);
+    let ip = v["ip"].as_str().unwrap_or("").to_string();
+    let history = append_history(&mode, ok, &ip);
+    let message = v["message"].as_str().unwrap_or("Auto");
+    send_wake(
+        tx,
+        waker,
+        WorkerMsg::ModeResult {
+            selected: "AUTO".into(),
+            mode,
+            ok,
+            message: if prefix.is_empty() { message.to_string() } else { format!("{prefix} {message}") },
+            ip,
+            needs_restart: true,
+            history,
+            generation,
+        },
+    );
+}
+
 pub fn spawn_set_mode(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, choice: String) {
+    let generation = action_gen();
     infinite_core::watch::runtime().spawn(async move {
+        let Some(_lock) = engine_lock("switching connection") else {
+            return send_locked(&tx, &waker, generation);
+        };
         if choice == "AUTO" {
-            // Auto lives in the engine, shared with the Electron app: WARP, Psiphon, Lantern, in
-            // that order, and Direct when none connects.
-            let v = infinite_core::engine::auto_connect().await.unwrap_or(Value::Null);
-            let mode = v["mode"].as_str().unwrap_or("NONE").to_string();
-            let ok = v["ok"].as_bool().unwrap_or(false);
-            let ip = v["ip"].as_str().unwrap_or("").to_string();
-            let history = append_history(&mode, ok, &ip);
-            send_wake(
-                &tx,
-                &waker,
-                WorkerMsg::ModeResult {
-                    selected: "AUTO".into(),
-                    mode,
-                    ok,
-                    message: v["message"].as_str().unwrap_or("Auto").to_string(),
-                    ip,
-                    needs_restart: true,
-                    history,
-                },
-            );
-            return;
+            return send_auto(&tx, &waker, generation, String::new()).await;
         }
-        // A mode picked by name stays that mode: no Auto fallback behind it.
-        let _ = infinite_core::engine::set_auto_route(false);
 
         // Every button goes through the same switch: leave the old mode, connect, answer. A plain
         // `set_mode` only saved the name and never started a tunnel, so the mode changed on screen
         // and nothing was connected.
         let res = infinite_core::engine::switch_mode(choice.clone()).await;
-        let current = infinite_core::engine::get_mode()
-            .ok()
-            .and_then(|v| v.as_str().map(ToOwned::to_owned))
-            .unwrap_or_else(|| "NONE".into());
+        // A mode picked by name stays that mode: no Auto fallback behind it. A failed pick keeps Auto.
+        if res.as_ref().is_ok_and(|v| v["ok"].as_bool() == Some(true)) {
+            let _ = infinite_core::engine::set_auto_route(false);
+        } else if auto_route() {
+            // The switch already left Auto's route and saved the failed mode, so Auto connects again.
+            let failed = match &res {
+                Ok(v) => v["message"].as_str().unwrap_or("").to_string(),
+                Err(e) => e.clone(),
+            };
+            append_history(&choice, false, "");
+            return send_auto(&tx, &waker, generation, failed).await;
+        }
+        let current = current_mode();
+        let fallback = if auto_route() { "AUTO".to_string() } else { current.clone() };
         match res {
             Ok(v) => {
                 let ok = v["ok"].as_bool().unwrap_or(false);
                 let ip = v["ip"].as_str().unwrap_or("").to_string();
-                let selected = if ok { choice.clone() } else { current.clone() };
+                let selected = if ok { choice.clone() } else { fallback };
                 let history = append_history(&choice, ok, &ip);
                 send_wake(
                     &tx,
@@ -600,6 +674,7 @@ pub fn spawn_set_mode(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, choice:
                         ip,
                         needs_restart: ok,
                         history,
+                        generation,
                     },
                 );
             }
@@ -609,59 +684,14 @@ pub fn spawn_set_mode(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, choice:
                     &tx,
                     &waker,
                     WorkerMsg::ModeResult {
-                        selected: current.clone(),
+                        selected: fallback,
                         mode: current,
                         ok: false,
                         message: e,
                         ip: String::new(),
                         needs_restart: false,
                         history,
-                    },
-                );
-            }
-        }
-    });
-}
-
-pub fn spawn_rotate(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, mode: String) {
-    infinite_core::watch::runtime().spawn(async move {
-        let res = infinite_core::engine::rotate(mode.clone()).await;
-        let current = infinite_core::engine::get_mode()
-            .ok()
-            .and_then(|v| v.as_str().map(ToOwned::to_owned))
-            .unwrap_or(mode);
-        match res {
-            Ok(v) => {
-                let ok = v["ok"].as_bool().unwrap_or(false);
-                let ip = v["ip"].as_str().unwrap_or("").to_string();
-                let history = append_history(&current, ok, &ip);
-                send_wake(
-                    &tx,
-                    &waker,
-                    WorkerMsg::ModeResult {
-                        selected: current.clone(),
-                        mode: current,
-                        ok,
-                        message: v["message"].as_str().unwrap_or("Rotated IP").to_string(),
-                        ip,
-                        needs_restart: ok,
-                        history,
-                    },
-                );
-            }
-            Err(e) => {
-                let history = append_history(&current, false, "");
-                send_wake(
-                    &tx,
-                    &waker,
-                    WorkerMsg::ModeResult {
-                        selected: current.clone(),
-                        mode: current,
-                        ok: false,
-                        message: e,
-                        ip: String::new(),
-                        needs_restart: false,
-                        history,
+                        generation,
                     },
                 );
             }
@@ -677,7 +707,11 @@ fn auto_route() -> bool {
 }
 
 pub fn spawn_new_ip(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
+    let generation = action_gen();
     infinite_core::watch::runtime().spawn(async move {
+        let Some(_lock) = engine_lock("getting a new IP") else {
+            return send_locked(&tx, &waker, generation);
+        };
         let before = infinite_core::engine::get_mode()
             .ok()
             .and_then(|v| v.as_str().map(ToOwned::to_owned))
@@ -704,6 +738,7 @@ pub fn spawn_new_ip(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                         ip,
                         needs_restart: ok && before != after,
                         history,
+                        generation,
                     },
                 );
             }
@@ -713,13 +748,14 @@ pub fn spawn_new_ip(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                     &tx,
                     &waker,
                     WorkerMsg::ModeResult {
-                        selected: after.clone(),
+                        selected: if auto_route() { "AUTO".into() } else { after.clone() },
                         mode: after,
                         ok: false,
                         message: e,
                         ip: String::new(),
                         needs_restart: false,
                         history,
+                        generation,
                     },
                 );
             }
@@ -728,7 +764,11 @@ pub fn spawn_new_ip(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
 }
 
 pub fn spawn_fix_connection(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
+    let generation = action_gen();
     infinite_core::watch::runtime().spawn(async move {
+        let Some(_lock) = engine_lock("fixing the connection") else {
+            return send_locked(&tx, &waker, generation);
+        };
         // "Fix connection" is Auto: the same order, and the bar then shows Auto.
         let v = infinite_core::engine::auto_connect().await.unwrap_or(Value::Null);
         let mode = v["mode"].as_str().unwrap_or("NONE").to_string();
@@ -746,15 +786,20 @@ pub fn spawn_fix_connection(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                 ip,
                 needs_restart: true,
                 history,
+                generation,
             },
         );
     });
 }
 
 pub fn spawn_stop_lock(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
-    infinite_core::watch::runtime().spawn(async move {
+    ACTION_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    // A running action keeps the lock until it ends (its guard frees it), as in the Electron app;
+    // a new action meanwhile answers "Another action is still running". Only a stale lock is freed.
+    if HELD.load(std::sync::atomic::Ordering::SeqCst) == 0 {
         let _ = infinite_core::engine::force_unlock(None);
-        let _ = infinite_core::engine::shutdown_children();
+    }
+    infinite_core::watch::runtime().spawn(async move {
         let checked = infinite_core::engine::check_ip().await.unwrap_or(Value::Null);
         send_wake(
             &tx,
@@ -802,9 +847,10 @@ pub struct SaveOptionsInput {
     pub custom: String,
     pub rotate_url: String,
     pub socks: String,
-    pub chain: String,
     pub vpn_locations: String,
     pub warp_engine: String,
+    /// Saved by a toggle: the answer leaves the text boxes alone.
+    pub toggle: bool,
 }
 
 pub fn spawn_save_options(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, input: SaveOptionsInput) {
@@ -818,7 +864,6 @@ pub fn spawn_save_options(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, inp
             obj.insert("custom".into(), Value::String(input.custom));
             obj.insert("rotateUrl".into(), Value::String(input.rotate_url));
             obj.insert("socks".into(), Value::String(input.socks));
-            obj.insert("chain".into(), Value::String(input.chain));
             obj.insert("vpnLocations".into(), Value::String(input.vpn_locations));
             obj.insert("warpEngine".into(), Value::String(input.warp_engine));
         }
@@ -835,12 +880,12 @@ pub fn spawn_save_options(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, inp
                 custom: saved["custom"].as_str().unwrap_or("").to_string(),
                 rotate_url: saved["rotateUrl"].as_str().unwrap_or("").to_string(),
                 socks: saved["socks"].as_str().unwrap_or("").to_string(),
-                chain: saved["chain"].as_str().unwrap_or("").to_string(),
                 vpn_locations: saved["vpnLocations"].as_str().unwrap_or("").to_string(),
                 warp_engine: saved["warpEngine"].as_str().unwrap_or("auto").to_string(),
                 burned: saved["burned"].as_u64().unwrap_or(0) as usize,
                 message: if ok { "Infinite settings saved".into() } else { "Failed saving settings".into() },
                 ok,
+                toggle: input.toggle,
             },
         );
     });
@@ -1007,12 +1052,12 @@ pub fn spawn_use_free_list(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                 custom: String::new(),
                 rotate_url: saved["rotateUrl"].as_str().unwrap_or("").to_string(),
                 socks: saved["socks"].as_str().unwrap_or("").to_string(),
-                chain: saved["chain"].as_str().unwrap_or("").to_string(),
                 vpn_locations: saved["vpnLocations"].as_str().unwrap_or("").to_string(),
                 warp_engine: saved["warpEngine"].as_str().unwrap_or("auto").to_string(),
                 burned: saved["burned"].as_u64().unwrap_or(0) as usize,
                 message: "Cleared custom list. Proxy uses the free list.".into(),
                 ok,
+                toggle: false,
             },
         );
     });
@@ -1092,12 +1137,12 @@ pub fn spawn_restore_defaults(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>)
                 custom: saved["custom"].as_str().unwrap_or("").to_string(),
                 rotate_url: saved["rotateUrl"].as_str().unwrap_or("").to_string(),
                 socks: saved["socks"].as_str().unwrap_or("").to_string(),
-                chain: saved["chain"].as_str().unwrap_or("").to_string(),
                 vpn_locations: saved["vpnLocations"].as_str().unwrap_or("").to_string(),
                 warp_engine: saved["warpEngine"].as_str().unwrap_or("auto").to_string(),
                 burned: saved["burned"].as_u64().unwrap_or(0) as usize,
                 message: "Defaults restored: free proxy list, Auto-rotate on, theme colors.".into(),
                 ok,
+                toggle: false,
             },
         );
     });

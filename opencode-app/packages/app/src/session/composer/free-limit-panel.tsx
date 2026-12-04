@@ -9,6 +9,7 @@ import { Persistence } from "@/runtime/persistence/schema"
 import { useWorkspaceLocation } from "@/workspaces/location"
 import type { ModelSelection } from "@/providers/models/selection"
 import { limitResetAt } from "../usage-exceeded-dialogs"
+import { autoRotate } from "@/shell/infinite-state"
 
 const GO_URL = "https://opencode.ai/go"
 
@@ -24,9 +25,12 @@ export function useFreeLimit(paid: () => boolean) {
   const [state, setState] = persisted(Persist.global("free-limit"), FreeLimitState, { resetAt: null })
   const [now, setNow] = createSignal(Date.now())
 
+  // A step that starts after a new IP means the old limit no longer holds.
+  onCleanup(location().event.on("session.step.started", () => setState("resetAt", null)))
   onCleanup(
     location().event.on("session.step.failed", (event) => {
-      if (event.data.error.type !== "provider.free-limit") return
+      // Auto-rotate answers the limit with a new IP, so there is no reset to wait for.
+      if (event.data.error.type !== "provider.free-limit" || autoRotate()) return
       setState(
         "resetAt",
         limitResetAt(event.created, event.data.error.retryAfterMs) ?? event.created + FALLBACK_RESET_MS,

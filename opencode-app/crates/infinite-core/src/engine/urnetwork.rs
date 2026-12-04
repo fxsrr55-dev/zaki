@@ -194,8 +194,7 @@ fn create_proxy(account: &Account) -> Result<(String, String), String> {
 }
 
 async fn exit_ip(proxy: &str) -> Option<String> {
-    let (_, out) = run_clean_async("curl", &["-s", "-m", "12", "-x", proxy, TRACE], 16_000).await;
-    super::parse_trace_field(&out, "ip")
+    super::net::exit_ip(Some(proxy), "12", 16_000).await
 }
 
 /// Replaces every proxy on the network with a new one. The free plan holds a single proxy, so the

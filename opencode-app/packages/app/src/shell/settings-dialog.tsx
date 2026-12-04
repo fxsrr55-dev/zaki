@@ -20,7 +20,7 @@ import { playSoundById } from "@/shell/notifications/sound"
 import { clearBackground, exportLook, getAccentColor, getBackground, importLook, resetLook, setAccentColor, setBackgroundBlur, setBackgroundFit, setBackgroundPaused, getComposerBorder, getComposerColor, getComposerOpacity, getDialogOpacity, getRainbow, getRecoveryColor, getRecoveryOpacity, getTextColor, setBackgroundFile, setBackgroundOpacity, setComposerBorder, setComposerColor, setComposerOpacity, setDialogOpacity, setRainbow, setRecoveryColor, setRecoveryOpacity, setTextColor, type RainbowTarget } from "@/shell/infinite-look"
 import { createAppearanceSettingsController } from "@/settings/general/controllers"
 import { readHistory } from "@/shell/infinite-history"
-import { advancedMode, dictation, setAdvancedMode, setDictation, setVerboseStatus, verboseStatus } from "@/shell/infinite-state"
+import { advancedMode, dictation, setAdvancedMode, setAutoRotate, setDictation, setVerboseStatus, verboseStatus } from "@/shell/infinite-state"
 
 type Tab = "basic" | "advanced" | "personalization"
 
@@ -445,6 +445,7 @@ function ProxySection() {
         return setNote({ ok: true, text: count ? `Saved ${kept}. Used when you pick Proxy.` : "Saved. Proxy uses the free list." })
       setNote({ ok: true, text: "Testing the proxies…" })
       const applied = await infinite.setMode("PROXY")
+      window.dispatchEvent(new Event("infinite-connection"))
       setNote({ ok: applied.ok, text: applied.ok ? `Active. ${applied.message}` : applied.message })
     } catch (error) {
       setNote({ ok: false, text: error instanceof Error ? error.message : String(error) })
@@ -644,6 +645,7 @@ function SocksSection() {
       const count = saved.socks ? saved.socks.split("\n").length : 0
       if ((await infinite.getMode()) === "SOCKS") {
         const applied = await infinite.setMode("SOCKS")
+        window.dispatchEvent(new Event("infinite-connection"))
         return setNote(applied.ok ? `Active. ${applied.message}` : applied.message)
       }
       setNote(count ? `Saved ${count} ${count === 1 ? "server" : "servers"}. Used when you pick SOCKS5.` : "Cleared.")
@@ -1288,6 +1290,7 @@ function BasicSection() {
     try {
       const options = await infinite.getOptions()
       await infinite.setOptions({ ...options, auto: true, country: "", custom: "", fast: false })
+      setAutoRotate(true)
       clearBackground()
       setTextColor("")
       setComposerColor("")

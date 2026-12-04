@@ -26,7 +26,7 @@ export function ProviderDialog() {
   const infinite = usePlatform().infinite
   const [deepaiKey, setDeepaiKey] = createSignal("")
   const [manualKey, setManualKey] = createSignal(false)
-  const [omnirouteUrl, setOmnirouteUrl] = createSignal("https://omniroute.jekooo.dpdns.org/v1")
+  const [omnirouteUrl, setOmnirouteUrl] = createSignal("")
   const [omnirouteKey, setOmnirouteKey] = createSignal("")
   const [state, setState] = createSignal<Status>({
     deepai: false,

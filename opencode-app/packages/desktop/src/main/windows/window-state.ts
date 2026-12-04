@@ -101,7 +101,13 @@ export function windowStateFile(id: string) {
 export function readWindowState(file: string) {
   if (!existsSync(file)) return undefined
 
-  return Option.getOrUndefined(Schema.decodeUnknownOption(StateFile)(readFileSync(file, "utf8")))
+  // A file held by antivirus or another instance (EPERM/EBUSY) falls back to the default bounds.
+  try {
+    return Option.getOrUndefined(Schema.decodeUnknownOption(StateFile)(readFileSync(file, "utf8")))
+  } catch (error) {
+    console.error("failed to read window state", file, error)
+    return undefined
+  }
 }
 
 type ManagedEvent = "resize" | "move" | "close" | "closed"
@@ -171,9 +177,14 @@ export function manageWindowState(win: ManagedWindow, file: string, initial: Win
     win.off("move", changed)
     win.off("close", update)
     win.off("closed", closed)
-    mkdirSync(path.dirname(file), { recursive: true })
-    writeFileSync(`${file}.tmp`, JSON.stringify(state))
-    renameSync(`${file}.tmp`, file)
+    // An EPERM/EBUSY here only loses the saved bounds; it must not crash the main process.
+    try {
+      mkdirSync(path.dirname(file), { recursive: true })
+      writeFileSync(`${file}.tmp`, JSON.stringify(state))
+      renameSync(`${file}.tmp`, file)
+    } catch (error) {
+      console.error("failed to save window state", file, error)
+    }
   }
 
   win.on("resize", changed)

@@ -179,6 +179,19 @@ const getBase = (appId: string): Configuration => {
 
       if ((await stat(version)).size === 0) throw new Error(`Bundled CLI version must be a non-empty file: ${version}`)
 
+      // The extraResources filters copy nothing, silently, when a helper was never downloaded; Tor and WARP then
+      // fail only at connect time with "missing from this build".
+      const helpers =
+        target.os === "win32"
+          ? [["tor/Tor/tor.exe", "tor/tor.exe"], ["bin/wireproxy.exe"]]
+          : [[`bin/wireproxy-${target.os === "linux" ? "linux" : "darwin"}-${target.cpu}`]]
+      for (const choices of helpers) {
+        const found = await Promise.all(
+          choices.map((file) => stat(path.join(resources, file)).then((s) => s.isFile() && s.size > 0, () => false)),
+        )
+        if (!found.includes(true)) throw new Error(`Bundled Tor/WARP helper is missing: ${choices.join(" or ")} in ${resources}`)
+      }
+
       // With an Icon Composer mac.icon, electron-builder bundles the ICNS that actool generates as the pre-macOS 26
       // fallback. That one tops out at 256px and draws a light ring around the squircle, so ship ours instead.
       if (context.electronPlatformName === "darwin")

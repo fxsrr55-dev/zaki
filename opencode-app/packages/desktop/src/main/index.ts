@@ -1,6 +1,6 @@
 // Imported first so its evaluation stamps the moment Electron handed control to this module.
 import { marks } from "./lifecycle/marks"
-import { app } from "electron"
+import { app, dialog } from "electron"
 import { acquireApplicationLock, configureApplication } from "./lifecycle/configure"
 import { captureLaunchLinks } from "./lifecycle/launch-links"
 import { startSidecarProbe } from "./service/sidecar-probe"
@@ -36,5 +36,10 @@ if (acquireApplicationLock()) {
     if (earlyWindowClosed()) return
 
     return import("./desktop")
+  }).catch((error) => {
+    // A failed boot otherwise leaves a window-less process running with no sign of why.
+    console.error("desktop startup failed", error)
+    dialog.showErrorBox(app.getName(), error instanceof Error ? (error.stack ?? error.message) : String(error))
+    app.exit(1)
   })
 }

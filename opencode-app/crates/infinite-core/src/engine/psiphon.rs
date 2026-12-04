@@ -205,13 +205,7 @@ fn listening() -> bool {
 
 async fn exit_ip() -> Option<String> {
     let proxy = format!("http://127.0.0.1:{PSIPHON_HTTP}");
-    let (_, out) = run_clean_async(
-        "curl",
-        &["-s", "-m", "10", "-x", proxy.as_str(), TRACE],
-        15_000,
-    )
-    .await;
-    parse_trace_field(&out, "ip")
+    super::net::exit_ip(Some(&proxy), "10", 15_000).await
 }
 
 /// Starts the core and waits for a tunnel. `region` is a two-letter Psiphon region; empty asks the

@@ -30,10 +30,10 @@ test("used IPs survive a restart and only strings are kept", () => {
   expect(I.getOptions().burned).toBe(2)
 })
 
-test("a failover chain is normalised: known modes only, deduplicated, without the mode already in use", async () => {
-  await I.setMode("WARP")
-  await I.setOptions({ ...I.getOptions(), chain: "tor, proxy, TOR, nope, warp" })
-  expect(I.getOptions().chain).toBe("TOR,PROXY")
+test("an old saved failover chain still loads and is dropped", async () => {
+  expect("chain" in I.getOptions()).toBe(false)
+  await I.setOptions(I.getOptions())
+  expect("chain" in I.getOptions()).toBe(false)
 })
 
 test("Auto-rotate attempts are kept as a whole number from 15 to 50", async () => {

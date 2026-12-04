@@ -81,7 +81,7 @@ fn main() {
             socks.len() == 1 && socks[0].ends_with("127.0.0.1:1080"),
             socks.join(" | "),
         );
-        check("chain norm", field(&saved, "chain") == "TOR,PROXY", field(&saved, "chain"));
+        check("old chain key ignored", saved.get("chain").is_none(), field(&saved, "chain"));
         check("vpn norm", field(&saved, "vpnLocations") == "se, de, nl", field(&saved, "vpnLocations"));
         check("warp engine", field(&saved, "warpEngine") == "client", field(&saved, "warpEngine"));
 
@@ -94,7 +94,6 @@ fn main() {
             "custom": "http://192.0.2.10:3128",
             "rotateUrl": "",
             "socks": "127.0.0.1:1080",
-            "chain": "TOR,PROXY",
             "vpnLocations": "se, de, nl",
             "warpEngine": "client",
         }))

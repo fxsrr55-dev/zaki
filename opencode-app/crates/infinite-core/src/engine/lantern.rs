@@ -106,13 +106,7 @@ fn listening() -> bool {
 
 async fn exit_ip() -> Option<String> {
     let proxy = format!("http://127.0.0.1:{LANTERN_HTTP}");
-    let (_, out) = run_clean_async(
-        "curl",
-        &["-s", "-m", "10", "-x", proxy.as_str(), TRACE],
-        15_000,
-    )
-    .await;
-    parse_trace_field(&out, "ip")
+    super::net::exit_ip(Some(&proxy), "10", 15_000).await
 }
 
 /// The servers the network is handing out right now, as `(tag, country_code)`.

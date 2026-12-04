@@ -504,6 +504,10 @@ pub(super) async fn hunt_ip_impl(
     model: Option<String>,
     time_str: Option<String>,
 ) -> Result<Value, String> {
+    // Auto that settled on Direct has no route to walk: look for one again instead of failing.
+    if get_mode()?.as_str().unwrap_or("NONE") == "NONE" && load_saved().auto_route {
+        return super::auto_connect().await;
+    }
     let mut net = hunt_chain(command.clone(), force_probe, model, time_str).await?;
     let exhausted = net
         .as_object_mut()
@@ -515,6 +519,9 @@ pub(super) async fn hunt_ip_impl(
         && load_saved().auto_route
         && let Some(mut next) = super::auto_next(&command).await
     {
+        if next["superseded"].as_bool() == Some(true) {
+            return Ok(next);
+        }
         let said = next["message"].as_str().unwrap_or_default().to_string();
         next["message"] = Value::String(format!(
             "Auto: {} had no clean address, so {} took over. {said}",
@@ -589,6 +596,10 @@ async fn hunt_chain(
             rotate_fails += 1;
             if rotate_fails < 2 {
                 continue;
+            }
+            // Auto: a route that will not rotate twice in a row hands over to the next one.
+            if load_saved().auto_route {
+                break;
             }
             next_stage(&mut stage, chain.len()).await;
             rotate_fails = 0;
@@ -669,6 +680,9 @@ async fn hunt_chain(
             2
         };
         if broken >= bmax {
+            if load_saved().auto_route {
+                break;
+            }
             next_stage(&mut stage, chain.len()).await;
             broken = 0;
         }
