@@ -70,9 +70,11 @@ export const InfiniteSetOptions = Rpc.make("InfiniteSetOptions", { payload: Opti
 const ActionResult = Schema.Struct({ ok: Schema.Boolean, message: Schema.String })
 
 const Tool = Schema.Literals(["WARP", "WIREGUARD"])
+// A plan answers for the installable tools, and whether the program a route needs is on this computer for the rest.
+const Planned = Schema.Literals(["WARP", "WIREGUARD", "MULLVAD", "WINDSCRIBE", "PSIPHON", "LANTERN"])
 
 export const InfiniteToolPlan = Rpc.make("InfiniteToolPlan", {
-  payload: { tool: Tool },
+  payload: { tool: Planned },
   success: Schema.Struct({
     installed: Schema.Boolean,
     url: Schema.optionalKey(Schema.String),

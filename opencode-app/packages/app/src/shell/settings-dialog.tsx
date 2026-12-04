@@ -72,8 +72,9 @@ function ToggleRow(props: { title: string; hint?: string; checked: boolean; onCh
 }
 
 // Basic: what most people need. Advanced: proxies and VPN locations. Themes: colors, mode and the background picture.
-export function SettingsDialog() {
-  const [tab, setTab] = createSignal<Tab>("basic")
+// `tab` opens on that tab; Advanced only while Advanced mode shows it.
+export function SettingsDialog(props: { tab?: Tab } = {}) {
+  const [tab, setTab] = createSignal<Tab>(props.tab === "advanced" && !advancedMode() ? "basic" : (props.tab ?? "basic"))
   let content: HTMLDivElement | undefined
   // The Advanced tab only exists in advanced mode; turning the mode off from it goes back to Basic.
   const visibleTabs = () => tabs.filter((item) => item.id !== "advanced" || advancedMode())
@@ -902,6 +903,64 @@ function BackgroundSection() {
 // One color for all the text, over any theme; without it the theme decides (and Rainbow makes the text flow).
 const [lookVersion, setLookVersion] = createSignal(1)
 
+const VIVID: [string, string][] = [
+  ["Red", "#ef4444"],
+  ["Orange", "#f97316"],
+  ["Amber", "#f59e0b"],
+  ["Green", "#22c55e"],
+  ["Teal", "#14b8a6"],
+  ["Sky", "#0ea5e9"],
+  ["Blue", "#3b82f6"],
+  ["Violet", "#8b5cf6"],
+  ["Purple", "#a855f7"],
+  ["Pink", "#ec4899"],
+]
+const NEUTRALS: [string, string][] = [
+  ["White", "#ffffff"],
+  ["Snow", "#f4f4f5"],
+  ["Silver", "#d4d4d8"],
+  ["Gray", "#a1a1aa"],
+  ["Slate", "#71717a"],
+  ["Graphite", "#3f3f46"],
+  ["Charcoal", "#27272a"],
+  ["Black", "#000000"],
+  ["Cream", "#fef3c7"],
+  ["Mint", "#d1fae5"],
+]
+const DARKS: [string, string][] = [
+  ["Black", "#000000"],
+  ["Charcoal", "#1e1e1e"],
+  ["Graphite", "#27272a"],
+  ["Slate", "#1e293b"],
+  ["Navy", "#172554"],
+  ["Forest", "#14532d"],
+  ["Teal", "#134e4a"],
+  ["Plum", "#3b0764"],
+  ["Wine", "#4a1230"],
+  ["Brown", "#431407"],
+]
+
+function Swatches(props: { colors: [string, string][]; value: string; onPick: (value: string) => void }) {
+  return (
+    <div class="flex items-center gap-1.5 flex-wrap">
+      <For each={props.colors}>
+        {([name, hex]) => (
+          <button
+            type="button"
+            aria-label={name}
+            title={name}
+            aria-pressed={props.value.toLowerCase() === hex}
+            class="size-6 rounded-full border border-white/20 cursor-pointer"
+            classList={{ "ring-2 ring-offset-1 ring-white": props.value.toLowerCase() === hex }}
+            style={{ background: hex }}
+            onClick={() => props.onPick(hex)}
+          />
+        )}
+      </For>
+    </div>
+  )
+}
+
 function AccentColorSection() {
   const [color, setColor] = createSignal(getAccentColor())
   const pick = (value: string) => {
@@ -910,8 +969,10 @@ function AccentColorSection() {
   }
   return (
     <div class="flex items-center gap-3 flex-wrap">
+      <Swatches colors={VIVID} value={color()} onPick={pick} />
       <input
         type="color"
+        title="Custom"
         aria-label="Accent color"
         class="h-9 w-14 rounded-lg bg-transparent cursor-pointer"
         value={color() || "#60a5fa"}
@@ -978,8 +1039,10 @@ function TextColorSection() {
     <div class="flex flex-col gap-2">
       <h3 class="text-13-medium text-v2-text-text-base">Text color</h3>
       <div class="flex items-center gap-3 flex-wrap">
+        <Swatches colors={NEUTRALS} value={color()} onPick={pick} />
         <input
           type="color"
+          title="Custom"
           aria-label="Text color"
           class="h-9 w-14 rounded-lg bg-transparent cursor-pointer"
           value={color() || "#ffffff"}
@@ -1011,8 +1074,10 @@ function ComposerBoxSection() {
   return (
     <div class="flex flex-col gap-3">
       <div class="flex items-center gap-3 flex-wrap">
+        <Swatches colors={DARKS} value={color()} onPick={pick} />
         <input
           type="color"
+          title="Custom"
           aria-label="Composer box color"
           class="h-9 w-14 rounded-lg bg-transparent cursor-pointer"
           value={color() || "#1e1e1e"}
@@ -1026,8 +1091,10 @@ function ComposerBoxSection() {
         </span>
       </div>
       <div class="flex items-center gap-3 flex-wrap">
+        <Swatches colors={VIVID} value={border()} onPick={pickBorder} />
         <input
           type="color"
+          title="Custom"
           aria-label="Composer outline color"
           class="h-9 w-14 rounded-lg bg-transparent cursor-pointer"
           value={border() || "#7c5cff"}
@@ -1068,8 +1135,10 @@ function RecoveryBoxSection() {
   return (
     <div class="flex flex-col gap-3">
       <div class="flex items-center gap-3 flex-wrap">
+        <Swatches colors={DARKS} value={color()} onPick={pick} />
         <input
           type="color"
+          title="Custom"
           aria-label="Changing-IP box color"
           class="h-9 w-14 rounded-lg bg-transparent cursor-pointer"
           value={color() || "#4a1230"}

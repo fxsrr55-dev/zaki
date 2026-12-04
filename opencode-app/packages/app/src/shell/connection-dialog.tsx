@@ -134,7 +134,7 @@ export function ConnectionDialog(props: { autostart?: boolean }) {
                       </button>
                     </Show>
                     <Show when={row.state === "setup"}>
-                      <button type="button" class={chip} onClick={() => dialog.show(() => <SettingsDialog />)}>
+                      <button type="button" class={chip} onClick={() => dialog.show(() => <SettingsDialog tab="advanced" />)}>
                         Settings
                       </button>
                     </Show>

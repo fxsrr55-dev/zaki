@@ -134,6 +134,8 @@ export type ElectronAPI = {
   infiniteAgentsMdSelectPreset(id: string): Promise<InfiniteAgentsMd>
   infiniteDictate(): Promise<{ ok: boolean; message: string; ip?: string }>
   infiniteClearBurned(): Promise<{ ok: boolean; message: string }>
-  infiniteToolPlan(tool: "WARP" | "WIREGUARD"): Promise<{ installed: boolean; url?: string; publisher?: string }>
+  infiniteToolPlan(
+    tool: "WARP" | "WIREGUARD" | "MULLVAD" | "WINDSCRIBE" | "PSIPHON" | "LANTERN",
+  ): Promise<{ installed: boolean; url?: string; publisher?: string }>
   infiniteToolInstall(tool: "WARP" | "WIREGUARD", confirmed: boolean): Promise<{ ok: boolean; message: string }>
 }

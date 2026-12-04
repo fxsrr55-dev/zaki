@@ -96,6 +96,23 @@ pub async fn auto_connect() -> Result<Value, String> {
     infinite_core::engine::auto_connect().await
 }
 
+pub async fn switch_mode(next: String) -> Result<Value, String> {
+    infinite_core::engine::switch_mode(next).await
+}
+
+pub async fn cut_to_none() -> Result<Value, String> {
+    infinite_core::engine::cut_to_none().await
+}
+
+/// The engine's own check that a route's program is on this computer, as Rune's Status uses it.
+pub async fn route_installed(mode: String) -> Result<Value, String> {
+    match mode.as_str() {
+        "PSIPHON" => Ok(Value::Bool(infinite_core::engine::psiphon_installed())),
+        "LANTERN" => Ok(Value::Bool(infinite_core::engine::lantern_installed())),
+        _ => infinite_core::vpn_clients::installed(mode).await,
+    }
+}
+
 pub fn set_auto_route(on: bool) -> Result<Value, String> {
     infinite_core::engine::set_auto_route(on)
 }

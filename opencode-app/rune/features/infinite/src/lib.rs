@@ -459,6 +459,8 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.last_ip_poll = now;
             }
             // Started before a Stop: the view already moved on, but the route it left is real.
+            // Started before a None that cut in: None put that route down, so None stays on screen.
+            worker::WorkerMsg::ModeResult { generation, .. } if worker::cut_since(generation) => {}
             worker::WorkerMsg::ModeResult { generation, selected, mode, ip, .. }
                 if generation != worker::action_gen() =>
             {
@@ -525,8 +527,8 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.fast_rotate = fast_rotate;
                 st.warp_engine = warp_engine;
                 st.burned_count = burned;
-                st.status_ok = Some(ok);
-                st.status_message = message;
+                // A save says nothing about the connection: the dot keeps what the last check found.
+                st.status_message = if ok { message } else { "Failed saving settings".into() };
                 // A toggle saved only its flag: the text boxes keep what is being typed.
                 if toggle {
                     continue;
@@ -695,7 +697,8 @@ fn saved_options() -> worker::SaveOptionsInput {
 pub fn select_mode(host: &mut dyn InfiniteHost, choice: String) {
     let waker = host.waker();
     let st = host.infinite_mut();
-    if st.busy {
+    // None cuts in even while another action runs.
+    if st.busy && choice != "NONE" {
         return;
     }
     st.busy = true;
@@ -827,7 +830,8 @@ pub fn save_proxies_section(host: &mut dyn InfiniteHost) {
         },
     ));
     let snap = options_snapshot(st);
-    worker::spawn_save_options(st.tx.clone(), waker, snap);
+    // Proxy in use: pick it again so the saved list is used now.
+    worker::spawn_save_and_reapply(st.tx.clone(), waker, snap, Some("PROXY"));
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -860,7 +864,8 @@ pub fn save_socks_section(host: &mut dyn InfiniteHost) {
         format!("Saved {count} {}. Used when you pick SOCKS5.", if count == 1 { "server" } else { "servers" })
     });
     let snap = options_snapshot(st);
-    worker::spawn_save_options(st.tx.clone(), waker, snap);
+    // SOCKS5 in use: pick it again so the saved list is used now.
+    worker::spawn_save_and_reapply(st.tx.clone(), waker, snap, Some("SOCKS"));
 }
 
 #[cfg(not(target_arch = "wasm32"))]

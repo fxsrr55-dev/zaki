@@ -1,7 +1,7 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js"
 import { useDialog } from "@opencode/ui/context/dialog"
 import { usePlatform } from "@/runtime/platform/platform"
-import { autoRotate as auto, setAutoRotate as setAuto, verboseStatus, recovering } from "@/shell/infinite-state"
+import { autoRotate as auto, setAutoRotate as setAuto, verboseStatus, recovering, advancedMode, setAdvancedMode } from "@/shell/infinite-state"
 import { initLook } from "@/shell/infinite-look"
 import { SettingsDialog } from "@/shell/settings-dialog"
 import { addHistory } from "@/shell/infinite-history"
@@ -29,9 +29,8 @@ const modes: { id: Choice; label: string; title: string }[] = [
   { id: "NONE", label: "None", title: "Direct connection, no proxy." },
 ]
 
-// The bar keeps two modes: Auto and None. Advanced shows every mode here without leaving the chat, the same list
-// Status carries, and the choice is remembered per computer.
-const SHOW_ALL_KEY = "opencode.infinite.show-all-modes"
+// The bar keeps two modes: Auto and None. Advanced (the same switch as Settings, Advanced mode) shows every mode here
+// without leaving the chat, the same list Status carries.
 const visibleModes = (all: boolean) => (all ? modes : modes.filter((item) => item.id === "AUTO" || item.id === "NONE"))
 
 const button =
@@ -77,14 +76,12 @@ export function InfiniteBar() {
   const [mode, setMode] = createSignal<Mode>("NONE")
   const [selected, setSelected] = createSignal<Choice>("NONE")
   const [busy, setBusy] = createSignal(false)
+  // What the bar says while busy: a mode switch connects, only a rotation changes the IP.
+  const [busyWord, setBusyWord] = createSignal("Changing IP…")
   const [result, setResult] = createSignal<Result | undefined>()
   // Advanced in the bar: every mode, the same list Status carries. Off by default so the bar stays two buttons wide.
-  const [allModes, setAllModes] = createSignal(readFlag(SHOW_ALL_KEY) === "1")
-  const toggleAll = () => {
-    const next = !allModes()
-    setAllModes(next)
-    writeFlag(SHOW_ALL_KEY, next ? "1" : "0")
-  }
+  const allModes = advancedMode
+  const toggleAll = () => setAdvancedMode(!allModes())
 
   // The window can load before the main-process handlers finish wiring on a first launch. A first call that fails for
   // that reason is retried instead of surfacing "Desktop IPC handler failed" over the chat.
@@ -133,10 +130,11 @@ export function InfiniteBar() {
         if (checked.ok || mode() === "NONE" || auto() || recovering() || Date.now() - lastHeal < 120_000) return
         lastHeal = Date.now()
         void run("Connection lost — checking the route…", async () => {
+          const at = cuts
           const outcome = await fixConnection(infinite!, (message) => setResult({ ok: true, message }), false, true)
-          setMode(outcome.mode) // the highlight stays: the repair keeps the named mode, or Auto
+          if (at === cuts) setMode(outcome.mode) // the highlight stays: the repair keeps the named mode, or Auto
           return { ok: outcome.ok, message: outcome.message, ip: outcome.ip }
-        })
+        }, "Connecting…")
       })
     }, 20_000)
     onCleanup(() => {
@@ -150,49 +148,65 @@ export function InfiniteBar() {
     void infinite?.getOptions().then((options) => infinite.setOptions({ ...options, auto: next }))
   }
 
+  // Bumped by None, which cuts in on a running action: that action's late answer must not flip the bar back.
+  let cuts = 0
+
   // Every action is single-flight, and the service restart behind it can take a while.
-  const run = async (label: string, work: () => Promise<Result>) => {
+  const run = async (label: string, work: () => Promise<Result>, word = "Changing IP…") => {
     if (busy()) return
+    const at = cuts
     setBusy(true)
+    setBusyWord(word)
     setResult({ ok: true, message: label })
     try {
-      setResult(await work())
+      const done = await work()
+      if (at === cuts) setResult(done)
     } catch (error) {
-      setResult({ ok: false, message: error instanceof Error ? error.message : String(error) })
+      if (at === cuts) setResult({ ok: false, message: error instanceof Error ? error.message : String(error) })
     } finally {
-      setBusy(false)
+      if (at === cuts) setBusy(false)
     }
   }
 
   // Switches the connection and remembers it in the history. The mode only changes when the switch worked.
   const apply = (next: Mode, label: string) =>
-    run(`Changing the IP (${label})…`, async () => {
+    run(`Connecting (${label})…`, async () => {
+      const at = cuts
       const applied = await infinite!.setMode(next)
       addHistory({ mode: next, ok: applied.ok, ip: applied.ip })
+      if (at !== cuts) return applied
       if (applied.ok) {
         setMode(next)
         return applied
       }
       // The engine may already have saved the new mode: show what it holds now, and Auto if Auto is still on.
       const [now, options] = await Promise.all([infinite!.getMode(), infinite!.getOptions()])
+      if (at !== cuts) return applied
       setMode(now)
       setSelected(options.autoRoute ? "AUTO" : now)
       return applied
-    })
+    }, "Connecting…")
 
   // Auto: the engine's ordered search, the same one Rune runs.
   const autoConnect = () => {
     setSelected("AUTO")
     return run("Looking for a working route (Auto)…", async () => {
+      const at = cuts
       const applied = await infinite!.setMode("AUTO")
       const now = await infinite!.getMode()
+      if (at !== cuts) return applied
       setMode(now)
       addHistory({ mode: now, ok: applied.ok, ip: applied.ip })
       return applied
-    })
+    }, "Connecting…")
   }
 
   const pick = async (item: { id: Choice; label: string }) => {
+    // None always works: it cuts in on the action in flight (the engine supersedes it) instead of waiting.
+    if (item.id === "NONE" && busy()) {
+      cuts++
+      setBusy(false)
+    }
     if (busy()) return
     try {
       if (item.id === "AUTO") return await autoConnect()
@@ -202,6 +216,9 @@ export function InfiniteBar() {
       setResult({ ok: false, message: error instanceof Error ? error.message : String(error) })
     }
   }
+
+  // Under Auto the bar names the route Auto found: "Auto · WARP".
+  const shownMode = () => (selected() === "AUTO" ? `Auto · ${modeLabel(mode())}` : modeLabel(mode()))
 
   return (
     <Show when={infinite}>
@@ -217,7 +234,7 @@ export function InfiniteBar() {
                 role="radio"
                 title={item.title}
                 aria-checked={selected() === item.id}
-                disabled={busy()}
+                disabled={busy() && item.id !== "NONE"}
                 class="h-6 px-3 rounded-md disabled:pointer-events-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-v2-border-border-focus"
                 classList={{
                   "bg-v2-background-bg-accent text-v2-text-text-base": selected() === item.id,
@@ -288,13 +305,14 @@ export function InfiniteBar() {
             classList={{
               "bg-v2-state-fg-warning animate-pulse": busy(),
               "bg-v2-state-fg-danger": !busy() && result()?.ok === false,
-              "bg-green-500": !busy() && result()?.ok !== false,
+              "bg-green-500": !busy() && result() !== undefined && result()?.ok !== false,
+              "bg-v2-text-text-faint": !busy() && result() === undefined,
             }}
           />
           <span class="truncate text-v2-text-text-faint">
             {verboseStatus()
-              ? [modeLabel(mode()), result()?.ip && `IP ${result()?.ip}`, result()?.message].filter(Boolean).join(" · ")
-              : `${modeLabel(mode())} · ${busy() ? "Changing IP…" : result()?.ok === false ? "Not connected" : "Working"}`}
+              ? [shownMode(), result()?.ip && `IP ${result()?.ip}`, result()?.message].filter(Boolean).join(" · ")
+              : `${shownMode()} · ${busy() ? busyWord() : result() === undefined ? "Checking…" : result()?.ok === false ? "Not connected" : "Working"}`}
           </span>
         </span>
       </div>

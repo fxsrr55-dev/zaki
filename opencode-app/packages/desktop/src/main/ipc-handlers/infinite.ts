@@ -3,6 +3,9 @@ import { InfiniteRpcs } from "../../shared/ipc-rpc/infinite"
 import {
   applyMode,
   autoConnect,
+  cutToNone,
+  routeInstalled,
+  switchMode,
   setAutoRoute,
   checkIp,
   clearBurned,
@@ -19,14 +22,12 @@ import {
   agentsMdSetContent,
   agentsMdSetEnabled,
   agentsMdState,
-  leaveMode,
   forceUnlock,
   lock,
   lockHolder,
   pending,
   resumeSession,
   sessionModel,
-  setMode,
   setOptions,
   startWatch,
   type Result,
@@ -106,20 +107,31 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
             yield* stopService
             return yield* withService(() => autoConnect())
           }
-          const previous = getMode()
           yield* stopService
-          yield* Effect.tryPromise(() => setMode(mode))
-          // Leaving Mullvad or Windscribe disconnects that client.
-          yield* Effect.tryPromise(() => leaveMode(previous, mode))
-          const result = yield* withService(() => applyMode(mode))
+          // The engine's switch, the same one Rune runs: an active mode that answers is left alone, the old mode is
+          // put down (Mullvad or Windscribe disconnect), and of two quick clicks the newest wins.
+          const result = yield* withService(() => switchMode(mode))
           // Only a pick that worked leaves Auto; a failed one keeps Auto's fallback.
           if (result.ok) setAutoRoute(false)
-          if (result.ok || !getOptions().autoRoute) return result
+          // A newer click (or None) took over: that pick wins, no Auto fallback behind this one.
+          if (result.ok || "superseded" in result || !getOptions().autoRoute) return result
           // The switch already left Auto's route and saved the failed mode, so Auto connects again.
           yield* stopService
           const auto = yield* withService(() => autoConnect())
           return { ...auto, message: `${result.message} ${auto.message}` }
         }),
+      )
+
+    // None always works, even while another action holds the lock: the engine supersedes that action and puts
+    // everything down at once, so None never waits behind it (or behind Stop, which cannot cancel the native call).
+    const noneFlow = () =>
+      Effect.gen(function* () {
+        yield* stopService
+        return yield* withService(() => cutToNone())
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.succeed<Result>({ ok: false, message: error instanceof Error ? error.message : String(error) }),
+        ),
       )
 
     // "New IP": rotates the route in use and tests the new address on a throwaway probe session, so a press
@@ -242,7 +254,7 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
 
     return InfiniteRpcs.of({
       InfiniteGetMode: () => Effect.sync(getMode),
-      InfiniteSetMode: ({ mode }) => setModeFlow(mode).pipe(Effect.map(wireResult)),
+      InfiniteSetMode: ({ mode }) => (mode === "NONE" ? noneFlow() : setModeFlow(mode)).pipe(Effect.map(wireResult)),
       InfiniteNewIp: () => newIpFlow().pipe(Effect.map(wireResult)),
       InfiniteProvidersStatus: () => recover(Effect.promise(() => providerStatus()), emptyProviders),
       InfiniteProvidersSave: (input: { deepaiKey: string; omnirouteUrl: string; omnirouteKey: string }) =>
@@ -295,7 +307,10 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
         Effect.promise(() =>
           setOptions({ ...options, warpEngine: warpEngineOf(options.warpEngine) }).then(getOptions),
         ),
-      InfiniteToolPlan: ({ tool }) => Effect.promise(() => plan(tool)),
+      InfiniteToolPlan: ({ tool }) =>
+        tool === "WARP" || tool === "WIREGUARD"
+          ? Effect.promise(() => plan(tool))
+          : Effect.promise(() => routeInstalled(tool).catch(() => false)).pipe(Effect.map((installed) => ({ installed }))),
       InfiniteToolInstall: ({ tool, confirmed }) => Effect.promise(() => install(tool, confirmed)).pipe(Effect.map(wireResult)),
     })
   }),

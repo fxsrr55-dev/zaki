@@ -81,6 +81,10 @@ const specs = {
   setSidecar: [[0, 0], 'json', false],
   knownIp: [[], 'json', false],
   cleanTrailingRetries: [[0], 'json', true],
+  autoConnect: [[], 'json', true],
+  switchMode: [[0], 'json', true],
+  cutToNone: [[], 'json', true],
+  routeInstalled: [[0], 'json', true],
 }
 const classes = {
 
@@ -691,6 +695,10 @@ const guards = {
   setSidecar: [false, [0, 1]],
   knownIp: [false, []],
   cleanTrailingRetries: [true, [0]],
+  autoConnect: [true, []],
+  switchMode: [true, [0]],
+  cutToNone: [true, []],
+  routeInstalled: [true, [0]],
 }
 const JS_ERRORS = /^(TypeError|RangeError|SyntaxError|ReferenceError|URIError|EvalError): ([\s\S]*)$/
 const jsError = e => {
