@@ -5,7 +5,7 @@ use super::tor_proxy::refill_pool_if_proxy;
 use super::warp::{new_warp_registration, run_warp, warp_direct_stop};
 use super::{
     PROBE_MODEL, apply_mode, auto_status, cut_after, find_trailing_barren_resume_id, get_mode,
-    is_burned, load_saved, now_ms, proxy_env, remember_result, rotate, st, superseded,
+    is_burned, load_saved, now_ms, pinned, proxy_env, remember_result, rotate, st, superseded,
     switch_ticket,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -45,6 +45,63 @@ pub(super) fn mode_label(m: &str) -> &str {
     }
 }
 
+/// Every probe session carries one of these two markers, and nothing else in the app does. A probe
+/// that dies before its own delete (a crash, a killed process) is found by the next cleanup pass,
+/// so a test session never outlives the check it was made for.
+const PROBE_TITLE: &str = "IP probe";
+const PROBE_ID_PREFIX: &str = "ses_probe";
+
+fn is_probe_session(id: &str, title: Option<&str>) -> bool {
+    id.starts_with(PROBE_ID_PREFIX) || title == Some(PROBE_TITLE)
+}
+
+/// A session id in the shape the server makes (`ses_` + 26 base62), with the `probe` marker.
+fn probe_session_id() -> String {
+    const ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let mut id = String::from(PROBE_ID_PREFIX);
+    while id.len() < 30 {
+        id.push(ALPHABET[(pinned::next_u32() as usize) % ALPHABET.len()] as char);
+    }
+    id
+}
+
+/// Deletes a probe session through the CLI, for the path that has no sidecar to call.
+async fn delete_session_cli(command: &[String], id: &str) -> bool {
+    let Some(first) = command.first().cloned() else {
+        return false;
+    };
+    let mut args: Vec<String> = command.iter().skip(1).cloned().collect();
+    args.extend(["session".into(), "delete".into(), id.to_string()]);
+    tokio::task::spawn_blocking(move || {
+        let mut cmd = std::process::Command::new(first);
+        cmd.args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        let Ok(mut child) = cmd.spawn() else {
+            return false;
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if std::time::Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or(false)
+}
+
 pub(super) async fn probe_ip_impl(
     command: Vec<String>,
     model: Option<Value>,
@@ -76,7 +133,7 @@ pub(super) async fn probe_ip_impl(
     let mut create_req = client
         .post(format!("{base}/api/session"))
         .json(&serde_json::json!({
-            "title": "IP probe",
+            "title": PROBE_TITLE,
             "model": if model_obj.is_null() { Value::Null } else { model_obj },
         }));
     if let Some(a) = &auth {
@@ -168,19 +225,30 @@ pub(super) async fn probe_ip_impl(
     }
     .await;
 
-    let mut del_req = client.delete(format!("{base}/api/session/{enc_id}"));
-    if let Some(a) = &auth {
-        del_req = del_req.header("Authorization", a);
-    }
-    let del_ok = del_req.send().await.is_ok_and(|r| r.status().is_success());
-    if !del_ok {
-        let mut arch_req = client
-            .patch(format!("{base}/api/session/{enc_id}"))
-            .json(&serde_json::json!({ "archived": true }));
-        if let Some(a) = &auth {
-            arch_req = arch_req.header("Authorization", a);
+    // A probe is thrown away, never kept: three tries, then the next cleanup pass finds it by title.
+    let mut del_ok = false;
+    for attempt in 0..3 {
+        if attempt > 0 {
+            tokio::time::sleep(Duration::from_millis(300)).await;
         }
-        let _ = arch_req.send().await;
+        let mut del_req = client.delete(format!("{base}/api/session/{enc_id}"));
+        if let Some(a) = &auth {
+            del_req = del_req.header("Authorization", a);
+        }
+        if let Ok(res) = del_req.send().await {
+            let status = res.status();
+            if status.is_success() || status.as_u16() == 404 {
+                del_ok = true;
+                break;
+            }
+        }
+    }
+    if !del_ok {
+        let _ = auto_status(
+            format!("probe session {id} was not deleted; cleanup will retry"),
+            None,
+            None,
+        );
     }
     if let Ok(mut g) = st().lock() {
         g.probing.remove(&id);
@@ -193,11 +261,15 @@ async fn probe_cli(command: Vec<String>, model: &str) -> Result<String, String> 
         return Ok("failed".into());
     };
     let mut args: Vec<String> = command.iter().skip(1).cloned().collect();
+    // The id is ours, so the delete below always names the session the probe made. No `--archived`:
+    // that kept every check in the database, which is exactly what a probe must not do.
+    let id = probe_session_id();
     args.extend(
         [
             "run",
             "--standalone",
-            "--archived",
+            "-s",
+            &id,
             "-m",
             model,
             "Reply with exactly the word: pong",
@@ -258,6 +330,8 @@ async fn probe_cli(command: Vec<String>, model: &str) -> Result<String, String> 
     .unwrap_or((false, String::new(), String::new()));
 
     let (ok, stdout, stderr) = res;
+    // Deleted on every path: a probe that answered, hit the limit, or died is not worth keeping.
+    let _ = delete_session_cli(&command, &id).await;
     if ok && stdout.to_ascii_lowercase().contains("pong") {
         return Ok("ok".into());
     }
@@ -311,23 +385,38 @@ pub(super) async fn cleanup_probe_sessions_impl() -> Result<f64, String> {
             }
         }
     }
-    if let Ok(mut g) = st().lock() {
-        g.probes_cleaned = true;
-    }
     let mut removed = 0.0;
+    let mut failed = false;
     for (id, item) in seen {
-        if item["title"].as_str() == Some("IP probe") && !probing.contains(&id) {
+        if is_probe_session(&id, item["title"].as_str()) && !probing.contains(&id) {
             let enc = percent_encode_component(&id);
-            let mut req = client.delete(format!("{base}/api/session/{enc}"));
-            if let Some(a) = &auth {
-                req = req.header("Authorization", a);
+            let mut gone = false;
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                let mut req = client.delete(format!("{base}/api/session/{enc}"));
+                if let Some(a) = &auth {
+                    req = req.header("Authorization", a);
+                }
+                if let Ok(r) = req.send().await {
+                    let status = r.status();
+                    if status.is_success() || status.as_u16() == 404 {
+                        gone = true;
+                        break;
+                    }
+                }
             }
-            if let Ok(r) = req.send().await
-                && r.status().is_success()
-            {
+            if gone {
                 removed += 1.0;
+            } else {
+                failed = true;
             }
         }
+    }
+    // A pass that left something behind is not "cleaned": the next one retries instead of skipping.
+    if !failed && let Ok(mut g) = st().lock() {
+        g.probes_cleaned = true;
     }
     Ok(removed)
 }
@@ -709,4 +798,26 @@ async fn hunt_chain(
     let msg = format!("no free IP after {max} tries");
     let _ = auto_status(format!("auto-rotate failed: {msg}"), Some(true), time_str);
     Ok(serde_json::json!({ "ok": false, "message": msg, "exhausted": true }))
+}
+
+#[cfg(test)]
+mod probe_session_tests {
+    use super::{is_probe_session, probe_session_id};
+
+    #[test]
+    fn a_probe_session_is_recognised_by_its_id_or_its_title() {
+        assert!(is_probe_session("ses_probe0123456789abcdefghijkl", None));
+        assert!(is_probe_session("ses_dbf222629ffeXsOrbJsjN882cH", Some("IP probe")));
+        assert!(!is_probe_session("ses_dbf222629ffeXsOrbJsjN882cH", Some("Pong reply")));
+        assert!(!is_probe_session("ses_dbf222629ffeXsOrbJsjN882cH", None));
+    }
+
+    #[test]
+    fn a_probe_id_has_the_shape_the_server_makes() {
+        let id = probe_session_id();
+        assert_eq!(id.len(), 30);
+        assert!(id.starts_with("ses_probe"));
+        assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+        assert_ne!(id, probe_session_id());
+    }
 }
