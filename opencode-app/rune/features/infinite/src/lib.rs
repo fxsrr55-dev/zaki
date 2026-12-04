@@ -766,6 +766,37 @@ pub fn check_ip_now(host: &mut dyn InfiniteHost) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// The text "Copy diagnostics" puts on the clipboard: the connection the app is on, the options
+/// that change how it rotates, and every route with what it found. Proxy URLs and keys are left
+/// out on purpose: they belong to the person, not to a report.
+pub fn diagnostics_text(st: &InfiniteState) -> String {
+    let mut out = String::new();
+    out.push_str("OpenCode Infinite diagnostics\n");
+    out.push_str(&format!("mode: {} (selected: {})\n", st.mode, st.selected));
+    out.push_str(&format!(
+        "auto-rotate: {}  fast: {}  warp engine: {}  used IPs: {}\n",
+        st.auto_rotate, st.fast_rotate, st.warp_engine, st.burned_count
+    ));
+    if !st.current_ip.is_empty() {
+        out.push_str(&format!("exit IP: {}\n", st.current_ip));
+    }
+    out.push_str("\nroutes:\n");
+    for r in &st.routes {
+        out.push_str(&format!(
+            "- {}: {}{} - {}\n",
+            r.label,
+            if r.ready { "ready" } else { "not ready" },
+            if r.advanced { " (advanced)" } else { "" },
+            r.detail
+        ));
+    }
+    if !st.status_message.is_empty() {
+        out.push_str(&format!("\nlast: {}\n", st.status_message));
+    }
+    out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn toggle_auto_rotate(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();

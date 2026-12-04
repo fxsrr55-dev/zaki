@@ -4,8 +4,9 @@ use super::net::{drop_gate_tunnels, percent_encode_component, sidecar_client};
 use super::tor_proxy::refill_pool_if_proxy;
 use super::warp::{new_warp_registration, run_warp, warp_direct_stop};
 use super::{
-    PROBE_MODEL, apply_mode, auto_status, find_trailing_barren_resume_id, get_mode, is_burned,
-    load_saved, now_ms, proxy_env, remember_result, rotate, st,
+    PROBE_MODEL, apply_mode, auto_status, cut_after, find_trailing_barren_resume_id, get_mode,
+    is_burned, load_saved, now_ms, proxy_env, remember_result, rotate, st, superseded,
+    switch_ticket,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -561,7 +562,14 @@ async fn hunt_chain(
     let mut stage = 0usize;
     let mut broken = 0i64;
     let mut rotate_fails = 0i64;
+    // A None that cuts in while the hunt runs must stop it: otherwise the hunt keeps connecting
+    // routes after the person asked for no proxy, and a VPN client has no port to be noticed by.
+    let cut_ticket = switch_ticket();
     for attempt in 1..=max {
+        if cut_after(cut_ticket) {
+            let _ = auto_status("auto-rotate stopped: no proxy (NONE).".into(), Some(true), time_str);
+            return Ok(superseded());
+        }
         let mode = chain[stage].clone();
         if mode != get_mode()?.as_str().unwrap_or("") {
             let _ = auto_status(
@@ -575,6 +583,10 @@ async fn hunt_chain(
                 None,
             );
             let applied = apply_mode(mode.clone()).await?;
+            if cut_after(cut_ticket) {
+                super::none_teardown(&mode).await;
+                return Ok(superseded());
+            }
             if applied["ok"].as_bool() != Some(true) {
                 next_stage(&mut stage, chain.len()).await;
                 continue;
@@ -592,6 +604,10 @@ async fn hunt_chain(
             .ok()
             .and_then(|g| g.known.get(&cur_mode).cloned());
         let mut net = remember_result(rotate(cur_mode.clone()).await?);
+        if cut_after(cut_ticket) {
+            super::none_teardown(&cur_mode).await;
+            return Ok(superseded());
+        }
         if net["ok"].as_bool() != Some(true) {
             rotate_fails += 1;
             if rotate_fails < 2 {
@@ -686,6 +702,9 @@ async fn hunt_chain(
             next_stage(&mut stage, chain.len()).await;
             broken = 0;
         }
+    }
+    if cut_after(cut_ticket) {
+        return Ok(superseded());
     }
     let msg = format!("no free IP after {max} tries");
     let _ = auto_status(format!("auto-rotate failed: {msg}"), Some(true), time_str);
