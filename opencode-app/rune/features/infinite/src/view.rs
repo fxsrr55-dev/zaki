@@ -703,6 +703,22 @@ fn status_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         tx.instant();
         crate::stop_connection_lock(s);
     });
+    let copy_btn = chip::<H>(
+        p,
+        "inf-status-copy",
+        "Copy diagnostics",
+        false,
+        false,
+        "Copies the mode, the options and this route list as text, ready to paste in a report.",
+    )
+    .on_press_tx(|s: &mut H, tx: &mut Tx| {
+        tx.instant();
+        let text = crate::diagnostics_text(s.infinite());
+        tx.copy_rich(rune::ClipboardContent::new(text));
+        let st = s.infinite_mut();
+        st.status_message = "Diagnostics copied.".into();
+        st.status_ok = Some(true);
+    });
 
     let mut top_row = row()
         .key("inf-status-actions")
@@ -711,7 +727,8 @@ fn status_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         .wrap()
         .center_y()
         .child(fix_btn)
-        .child(stop_btn);
+        .child(stop_btn)
+        .child(copy_btn);
     if !st.status_message.is_empty() {
         let ok = st.status_ok != Some(false);
         top_row = top_row.child(

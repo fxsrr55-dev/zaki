@@ -1,0 +1,41 @@
+# Runs the Rust tests and the TypeScript typecheck for opencode-app on merge requests
+# and on main. A branch push that already has an MR open does not get a second pipeline.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "main"
+    - when: never
+
+stages:
+  - test
+
+"cargo test":
+  stage: test
+  image: rust:1.100-bookworm
+  variables:
+    CARGO_TARGET_DIR: $CI_PROJECT_DIR/target
+    CARGO_TERM_COLOR: always
+  cache:
+    key: cargo-$CI_COMMIT_REF_SLUG
+    paths:
+      - $CARGO_HOME/registry/index
+      - $CARGO_HOME/registry/cache
+      - $CARGO_HOME/git/db
+      - target
+  before_script:
+    - cd opencode-app
+  script:
+    - cargo test -p infinite-core -p infinite-tokens
+
+typecheck:
+  stage: test
+  image: oven/bun:1.4.4
+  cache:
+    key: bun-$CI_COMMIT_REF_SLUG
+    paths:
+      - opencode-app/node_modules
+  before_script:
+    - cd opencode-app
+  script:
+    - bun install --frozen-lockfile
+    - bun run typecheck:tsc

@@ -15,7 +15,8 @@ const primary =
 
 /** What the computer has and what works, with one button that fixes the connection. `autostart` runs the fix on open. */
 export function ConnectionDialog(props: { autostart?: boolean }) {
-  const infinite = usePlatform().infinite
+  const platform = usePlatform()
+  const infinite = platform.infinite
   const dialog = useDialog()
   const [state, setState] = createStore({
     rows: [] as Row[],
@@ -82,6 +83,35 @@ export function ConnectionDialog(props: { autostart?: boolean }) {
       })
   })
 
+  // Copies what a report needs and nothing private: the mode, how the engine is set, and every
+  // route with what it found. Proxy URLs and keys stay out of the text.
+  const copyDiagnostics = async () => {
+    if (!infinite) return
+    const [mode, options, rows] = await Promise.all([infinite.getMode(), infinite.getOptions(), diagnose(infinite)])
+    const redact = (text: string) => text.replace(/\/\/[^/@\s]+@/g, "//***@")
+    const lines = [
+      "OpenCode Infinite diagnostics",
+      `when: ${new Date().toISOString()}`,
+      `app: ${navigator.userAgent}`,
+      `mode: ${mode}`,
+      `auto: ${options.auto}  auto-route: ${options.autoRoute ?? false}  fast: ${options.fast}  attempts: ${options.attempts}`,
+      `warp engine: ${options.warpEngine}  country: ${options.country || "any"}  used IPs: ${options.burned}`,
+      `proxy list: ${options.custom.trim() ? "yours" : "free list"}  socks: ${options.socks.trim() ? "yours" : "none"}  rotate URL: ${options.rotateUrl.trim() ? "set" : "none"}`,
+      "",
+      "routes:",
+      ...rows.map((row) => `- ${row.label}: ${row.state} - ${redact(row.detail)}`),
+    ]
+    if (state.message) lines.push("", `last: ${redact(state.message)}`)
+    const text = lines.join("\n")
+    try {
+      if (platform.writeClipboardText) await platform.writeClipboardText(text)
+      else await navigator.clipboard.writeText(text)
+      setState({ ok: true, message: "Diagnostics copied." })
+    } catch {
+      setState({ ok: false, message: "Could not copy the diagnostics." })
+    }
+  }
+
   const shown = () => state.rows.filter((row) => advancedMode() || !row.advanced)
 
   return (
@@ -104,6 +134,14 @@ export function ConnectionDialog(props: { autostart?: boolean }) {
                 onClick={() => void stop()}
               >
                 {state.stopping ? "Stopping…" : "Stop"}
+              </button>
+              <button
+                type="button"
+                class={chip}
+                title="Copies the mode, the options and this route list as text, ready to paste in a report."
+                onClick={() => void copyDiagnostics()}
+              >
+                Copy diagnostics
               </button>
               <Show when={state.message}>
                 <span
