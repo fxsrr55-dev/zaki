@@ -950,8 +950,11 @@ function Swatches(props: { colors: [string, string][]; value: string; onPick: (v
             aria-label={name}
             title={name}
             aria-pressed={props.value.toLowerCase() === hex}
-            class="size-6 rounded-full border border-white/20 cursor-pointer"
-            classList={{ "ring-2 ring-offset-1 ring-white": props.value.toLowerCase() === hex }}
+            class="size-6 rounded-full border border-v2-border-border-base cursor-pointer"
+            classList={{
+              "ring-2 ring-offset-1 ring-v2-text-text-base ring-offset-v2-background-bg-base":
+                props.value.toLowerCase() === hex,
+            }}
             style={{ background: hex }}
             onClick={() => props.onPick(hex)}
           />

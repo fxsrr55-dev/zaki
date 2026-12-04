@@ -99,6 +99,23 @@ pub async fn installed(client: String) -> Result<serde_json::Value, String> {
     ))
 }
 
+/// Is the client connected right now? `mullvad status` prints "Connected" while up and
+/// "Disconnected" otherwise; `windscribe-cli status` prints "Connect state: Connected".
+/// Any other answer (binary missing, daemon down) means "not ours to stop", so a VPN the person
+/// runs on their own is never disconnected by a switch to None.
+pub fn is_connected(client: &str) -> bool {
+    let Ok(exe) = command_path(client) else {
+        return false;
+    };
+    if std::fs::metadata(&exe).is_err() {
+        return false;
+    }
+    let (_, out) = run_cli(&exe, &["status"]);
+    let text = out.to_ascii_lowercase();
+    // "disconnected" contains "connected"; drop it before looking for the state word.
+    text.replace("disconnected", "").contains("connected")
+}
+
 /// Port of `pickLocation` (`vpn-clients.ts:60`).
 pub fn pick_location(
     client: String,

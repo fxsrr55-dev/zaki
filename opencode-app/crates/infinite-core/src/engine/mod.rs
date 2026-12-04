@@ -1020,6 +1020,18 @@ async fn tunnels_listening() -> bool {
     .unwrap_or(false)
 }
 
+/// Mullvad and Windscribe tunnel the whole machine, so they are not tied to the saved mode: a pick
+/// the engine left behind still answers after the mode moved on (an Auto fallback, a route that
+/// failed its probe). Ask the client before disconnecting, so a VPN the person runs on their own is
+/// never touched by a switch to None.
+async fn stop_system_vpns() {
+    for client in ["MULLVAD", "WINDSCRIBE"] {
+        if crate::vpn_clients::is_connected(client) {
+            let _ = crate::vpn_clients::disconnect_client(client.to_string()).await;
+        }
+    }
+}
+
 /// Disconnecting means all of it: the Tor daemon kept warm for fast switching, the WARP tunnel, and
 /// the proxy gate that sits in front of them. Leaving NONE stale was how a `tor.exe` outlived the
 /// mode it belonged to and kept answering on 19050 for the next mode that wanted it.
@@ -1042,6 +1054,7 @@ async fn disconnect_tunnels() {
     stop_socks_bridge(TOR_HTTP);
     stop_socks_bridge(SOCKS_HTTP);
     drop_gate_tunnels();
+    stop_system_vpns().await;
 }
 
 /// What a click on a mode button costs, given where the app already is.
