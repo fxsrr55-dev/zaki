@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use super::{GATE_PORT, SOCKS_HTTP, TOR_SOCKS, decode_percent, st, upstream_url};
+use super::{GATE_PORT, SOCKS_HTTP, TOR_SOCKS, decode_percent, load_saved, st, upstream_url};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream, ToSocketAddrs};
@@ -244,6 +244,12 @@ fn handle_gate_client(mut client: TcpStream) {
     let deadline = Instant::now() + Duration::from_millis(GATE_WAIT_MS);
     while Instant::now() < deadline {
         let Some(target) = upstream_url().and_then(|u| url::Url::parse(&u).ok()) else {
+            // NONE is the user's choice of no proxy, not a gap between tunnels: go direct, so a
+            // service spawned under another mode keeps working without a restart.
+            if load_saved().mode == "NONE" {
+                gate_direct(client, req_head, is_connect);
+                return;
+            }
             std::thread::sleep(Duration::from_millis(400));
             continue;
         };
@@ -284,35 +290,83 @@ fn handle_gate_client(mut client: TcpStream) {
             }
             rn = got;
         }
-        let _ = up.set_read_timeout(None);
-        let _ = up.set_write_timeout(None);
-        if client.write_all(&reply[..rn]).is_err() {
-            return;
-        }
-        let id = next_stream_id();
-        if let (Ok(c_keep), Ok(u_keep)) = (client.try_clone(), up.try_clone())
-            && let Ok(mut g) = st().lock()
-        {
-            g.gate_streams.push((id, c_keep));
-            g.gate_streams.push((id, u_keep));
-        }
-        let (Ok(mut cr), Ok(mut uw)) = (client.try_clone(), up.try_clone()) else {
-            return;
-        };
-        let t1 = std::thread::spawn(move || {
-            let _ = std::io::copy(&mut cr, &mut uw);
-            let _ = uw.shutdown(Shutdown::Write);
-        });
-        let _ = std::io::copy(&mut up, &mut client);
-        let _ = client.shutdown(Shutdown::Both);
-        let _ = up.shutdown(Shutdown::Both);
-        let _ = t1.join();
-        if let Ok(mut g) = st().lock() {
-            g.gate_streams.retain(|(i, _)| *i != id);
-        }
+        splice(client, up, &reply[..rn]);
         return;
     }
     let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+}
+
+/// Where a request to the gate goes when there is no proxy, and the bytes the site gets first:
+/// nothing for a CONNECT, the head in origin form for a plain http:// request.
+fn direct_target(head: &[u8], is_connect: bool) -> Option<(String, u16, Vec<u8>)> {
+    let end = head.windows(2).position(|w| w == b"\r\n")?;
+    let line = std::str::from_utf8(&head[..end]).ok()?;
+    let mut parts = line.split(' ');
+    let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
+    if is_connect {
+        let (host, port) = target.rsplit_once(':')?;
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        return Some((host.to_string(), port.parse().ok()?, Vec::new()));
+    }
+    let url = url::Url::parse(target).ok()?;
+    let host = url.host_str()?.trim_start_matches('[').trim_end_matches(']').to_string();
+    let port = url.port_or_known_default()?;
+    let path = &url[url::Position::BeforePath..url::Position::AfterQuery];
+    let mut out = format!("{method} {path} {version}").into_bytes();
+    out.extend_from_slice(&head[end..]);
+    Some((host, port, out))
+}
+
+fn gate_direct(mut client: TcpStream, head: &[u8], is_connect: bool) {
+    let Some((host, port, first)) = direct_target(head, is_connect) else {
+        let _ = client.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        return;
+    };
+    let Some(mut up) = connect_with_timeout(&host, port, Duration::from_secs(10)) else {
+        let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+        return;
+    };
+    let reply: &[u8] = if is_connect {
+        b"HTTP/1.1 200 Connection established\r\n\r\n"
+    } else {
+        if up.write_all(&first).is_err() {
+            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+            return;
+        }
+        b""
+    };
+    splice(client, up, reply);
+}
+
+/// Sends `reply` to the client, then pipes both ways. The streams are listed so a mode change
+/// (`drop_gate_tunnels`) cuts them.
+fn splice(mut client: TcpStream, mut up: TcpStream, reply: &[u8]) {
+    let _ = up.set_read_timeout(None);
+    let _ = up.set_write_timeout(None);
+    if client.write_all(reply).is_err() {
+        return;
+    }
+    let id = next_stream_id();
+    if let (Ok(c_keep), Ok(u_keep)) = (client.try_clone(), up.try_clone())
+        && let Ok(mut g) = st().lock()
+    {
+        g.gate_streams.push((id, c_keep));
+        g.gate_streams.push((id, u_keep));
+    }
+    let (Ok(mut cr), Ok(mut uw)) = (client.try_clone(), up.try_clone()) else {
+        return;
+    };
+    let t1 = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut cr, &mut uw);
+        let _ = uw.shutdown(Shutdown::Write);
+    });
+    let _ = std::io::copy(&mut up, &mut client);
+    let _ = client.shutdown(Shutdown::Both);
+    let _ = up.shutdown(Shutdown::Both);
+    let _ = t1.join();
+    if let Ok(mut g) = st().lock() {
+        g.gate_streams.retain(|(i, _)| *i != id);
+    }
 }
 
 /// Lists the bridge as running and starts its accept loop. The loop polls the registry instead of
@@ -573,16 +627,32 @@ pub(super) fn sidecar_client(timeout_secs: u64) -> Result<reqwest::Client, Strin
 }
 
 pub(super) fn ensure_proxy_gate_for_mode(mode: &str) {
-    if matches!(mode, "WARP" | "PROXY" | "PSIPHON" | "LANTERN" | "URNETWORK") {
-        spawn_proxy_gate(GATE_PORT);
-    } else if mode == "SOCKS" {
+    spawn_proxy_gate(GATE_PORT);
+    if mode == "SOCKS" {
         spawn_socks_bridge(SOCKS_HTTP, false);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_ipify, socks_addr};
+    use super::{direct_target, parse_ipify, socks_addr};
+
+    #[test]
+    fn no_proxy_goes_straight_to_the_site() {
+        let (host, port, first) =
+            direct_target(b"CONNECT api.example.com:443 HTTP/1.1\r\nHost: x\r\n\r\n", true).unwrap();
+        assert_eq!((host.as_str(), port, first.len()), ("api.example.com", 443, 0));
+        let (host, port, first) = direct_target(
+            b"GET http://example.com:8080/a/b?c=1 HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            false,
+        )
+        .unwrap();
+        assert_eq!((host.as_str(), port), ("example.com", 8080));
+        assert_eq!(first, b"GET /a/b?c=1 HTTP/1.1\r\nHost: example.com\r\n\r\n");
+        let (host, _, _) = direct_target(b"CONNECT [::1]:443 HTTP/1.1\r\n\r\n", true).unwrap();
+        assert_eq!(host, "::1");
+        assert!(direct_target(b"garbage", false).is_none());
+    }
 
     #[test]
     fn ipify_answer_must_be_an_ip() {
