@@ -101,6 +101,7 @@ export const api: ElectronAPI = {
   recordFatalRendererError: (error) => invoke("AppRecordFatalRendererError", { error }),
   setNativeTranslations: (bundle) => invoke("AppSetNativeTranslations", { value: bundle }),
   infiniteGetMode: () => invoke("InfiniteGetMode"),
+  infiniteDiagnosticsLogs: () => invoke("InfiniteDiagnosticsLogs"),
   infiniteSetMode: (mode) => invoke("InfiniteSetMode", { mode }).then(mutable),
   infiniteNewIp: () => invoke("InfiniteNewIp").then(mutable),
   infiniteStop: () => invoke("InfiniteStop").then(mutable),

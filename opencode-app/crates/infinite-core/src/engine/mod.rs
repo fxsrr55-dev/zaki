@@ -121,6 +121,8 @@ pub(self) struct State {
     locked_by: String,
     lock_epoch: u64,
     auto_note: String,
+    /// The last status lines with when they were set, for the diagnostics copy.
+    notes: std::collections::VecDeque<(f64, String)>,
     known: HashMap<String, String>,
     resumed_at: HashMap<String, f64>,
     probing: HashSet<String>,
@@ -1734,8 +1736,48 @@ pub fn auto_status(
         } else {
             text
         };
+        if g.notes.back().map(|(_, t)| t) != Some(&g.auto_note) {
+            let note = (now_ms(), g.auto_note.clone());
+            g.notes.push_back(note);
+            if g.notes.len() > 20 {
+                g.notes.pop_front();
+            }
+        }
     }
     Ok(js::undefined())
+}
+
+/// Recent status lines plus the tail of the WARP and Tor logs, as plain text for "Copy diagnostics".
+pub fn diagnostics_logs() -> Result<Value, String> {
+    fn tail(path: PathBuf) -> String {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        if lines.is_empty() {
+            return "  (none)".into();
+        }
+        lines[lines.len().saturating_sub(20)..]
+            .iter()
+            .map(|l| format!("  {l}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+    let now = now_ms();
+    let notes = st()
+        .lock()
+        .map(|g| {
+            g.notes
+                .iter()
+                .map(|(t, s)| format!("  {}s ago: {s}", ((now - t) / 1000.0).max(0.0).round()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    let notes = if notes.is_empty() { "  (none)".into() } else { notes };
+    Ok(Value::String(format!(
+        "recent status:\n{notes}\nWARP log:\n{}\nTor log:\n{}",
+        tail(state_dir().join("warp-direct.log")),
+        tail(user_data_dir().join("tor").join("tor.log"))
+    )))
 }
 
 fn sse_event(block: &str) -> Option<Value> {
@@ -1982,6 +2024,22 @@ mod tests {
         limit_session, lock, lock_holder, mode_port, next_switch_ticket, now_ms, parse_socks,
         plan_switch, st, switch_ticket, take_cut_ticket, find_trailing_barren_resume_id, unlock_epoch,
     };
+
+    #[test]
+    fn diagnostics_keep_the_last_twenty_status_lines() {
+        for i in 0..25 {
+            super::auto_status(format!("diag-note-{i:02}"), None, None).unwrap();
+        }
+        super::auto_status("diag-note-24".into(), None, None).unwrap();
+        let text = super::diagnostics_logs().unwrap();
+        let text = text.as_str().unwrap();
+        assert_eq!(text.matches("diag-note-24").count(), 1);
+        for i in 0..5 {
+            assert!(!text.contains(&format!("diag-note-{i:02}")));
+        }
+        assert!(text.contains("diag-note-05"));
+        assert!(text.contains("WARP log:") && text.contains("Tor log:"));
+    }
 
     #[test]
     fn a_taken_warp_port_is_recognised() {

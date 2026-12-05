@@ -137,7 +137,11 @@ pub(super) async fn start_tor() -> Value {
         let _ = std::fs::create_dir_all(&dir);
         let rc = dir.join("torrc");
         let data = dir.join("data").to_string_lossy().replace('\\', "/");
+        // Removed first so it never grows across runs.
+        let _ = std::fs::remove_file(dir.join("tor.log"));
+        let log = dir.join("tor.log").to_string_lossy().replace('\\', "/");
         let mut lines = vec![
+            format!("Log notice file {log}"),
             format!("SocksPort 127.0.0.1:{TOR_SOCKS}"),
             format!("ControlPort 127.0.0.1:{TOR_CONTROL}"),
             "CookieAuthentication 0".into(),

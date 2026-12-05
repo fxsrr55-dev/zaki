@@ -94,6 +94,7 @@ const native = loadRustAddon<{
   }
   setSidecar(url?: string, password?: string): void
   knownIp(): string | undefined
+  diagnosticsLogs?(): string
   cleanTrailingRetries(sessionID: string): Promise<boolean>
   agentsMdState(): AgentsMd
   agentsMdSetEnabled(enabled: boolean): AgentsMd
@@ -133,6 +134,14 @@ export const parseSocks = (token: string) => native.parseSocks(token)
 export const fetchList = (url: string) => native.fetchList(url)
 export const setOptions = (next: Options) => native.setOptions(next)
 export const getMode = () => native.getMode()
+// An addon built before this function existed lacks it; the copy still works without the logs.
+export const diagnosticsLogs = () => {
+  try {
+    return native.diagnosticsLogs?.() ?? ""
+  } catch {
+    return ""
+  }
+}
 export const setMode = (next: Mode) => native.setMode(next)
 export const proxyEnv = () => native.proxyEnv()
 export const serviceEnv = () => native.serviceEnv()

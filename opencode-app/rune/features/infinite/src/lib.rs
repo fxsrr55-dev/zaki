@@ -777,9 +777,6 @@ pub fn diagnostics_text(st: &InfiniteState) -> String {
         "auto-rotate: {}  fast: {}  warp engine: {}  used IPs: {}\n",
         st.auto_rotate, st.fast_rotate, st.warp_engine, st.burned_count
     ));
-    if !st.current_ip.is_empty() {
-        out.push_str(&format!("exit IP: {}\n", st.current_ip));
-    }
     out.push_str("\nroutes:\n");
     for r in &st.routes {
         out.push_str(&format!(
@@ -787,13 +784,45 @@ pub fn diagnostics_text(st: &InfiniteState) -> String {
             r.label,
             if r.ready { "ready" } else { "not ready" },
             if r.advanced { " (advanced)" } else { "" },
-            r.detail
+            redact(&r.detail)
         ));
     }
     if !st.status_message.is_empty() {
-        out.push_str(&format!("\nlast: {}\n", st.status_message));
+        out.push_str(&format!("\nlast: {}\n", redact(&st.status_message)));
+    }
+    if let Ok(serde_json::Value::String(logs)) = infinite_core::engine::diagnostics_logs() {
+        out.push_str(&format!("\n{}\n", redact(&logs)));
     }
     out
+}
+
+/// Hides proxy credentials: `//user:pass@` becomes `//***@`, like the Electron copy.
+#[cfg(not(target_arch = "wasm32"))]
+fn redact(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(i) = rest.find("//") {
+        out.push_str(&rest[..i + 2]);
+        rest = &rest[i + 2..];
+        let end = rest.find(|c: char| c == '/' || c == '@' || c.is_whitespace());
+        if let Some(e) = end.filter(|&e| e > 0 && rest[e..].starts_with('@')) {
+            out.push_str("***");
+            rest = &rest[e..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    #[test]
+    fn redact_hides_proxy_credentials() {
+        assert_eq!(
+            super::redact("http://u:p@1.2.3.4:80 and socks5://x@h ok https://a.b/c@d //@e"),
+            "http://***@1.2.3.4:80 and socks5://***@h ok https://a.b/c@d //@e"
+        );
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

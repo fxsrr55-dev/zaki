@@ -102,6 +102,9 @@ export function ConnectionDialog(props: { autostart?: boolean }) {
       ...rows.map((row) => `- ${row.label}: ${row.state} - ${redact(row.detail)}`),
     ]
     if (state.message) lines.push("", `last: ${redact(state.message)}`)
+    // The logs are extra: without them the rest is still worth copying.
+    const logs = await Promise.resolve(infinite.diagnosticsLogs?.()).catch(() => "")
+    if (logs) lines.push("", redact(logs))
     const text = lines.join("\n")
     try {
       if (platform.writeClipboardText) await platform.writeClipboardText(text)

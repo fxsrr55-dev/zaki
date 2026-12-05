@@ -178,6 +178,10 @@ pub fn known_ip() -> Result<Value, String> {
     infinite_core::engine::known_ip()
 }
 
+pub fn diagnostics_logs() -> Result<Value, String> {
+    infinite_core::engine::diagnostics_logs()
+}
+
 pub async fn clean_trailing_retries(session_id: String) -> Result<Value, String> {
     infinite_core::engine::clean_trailing_retries(session_id).await
 }
