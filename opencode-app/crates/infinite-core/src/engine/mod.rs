@@ -1027,13 +1027,25 @@ async fn tunnels_listening() -> bool {
 }
 
 /// Mullvad and Windscribe tunnel the whole machine, so they are not tied to the saved mode: a pick
-/// the engine left behind still answers after the mode moved on (an Auto fallback, a route that
-/// failed its probe). Ask the client before disconnecting, so a VPN the person runs on their own is
-/// never touched by a switch to None.
+/// the app left behind still answers after the mode moved on (an Auto fallback, a route that
+/// failed its probe). Only a client the app connected is put down: a VPN the person started on
+/// their own is never touched by a switch to None or by Auto falling back to Direct.
 async fn stop_system_vpns() {
+    use crate::vpn_clients::{installed_exe, is_owned, mark_owned, status_says_connected};
     for client in ["MULLVAD", "WINDSCRIBE"] {
-        if crate::vpn_clients::is_connected(client) {
-            let _ = crate::vpn_clients::disconnect_client(client.to_string()).await;
+        if !is_owned(client) {
+            continue;
+        }
+        let Some(exe) = installed_exe(client) else {
+            mark_owned(client, false);
+            continue;
+        };
+        // Timed and killed if they hang: a stuck VPN daemon must not stall the switch.
+        let (_, out) = net::run_clean_async(&exe, &["status"], 10_000).await;
+        // Down already (the person disconnected it) or put down now: either way it is no longer
+        // ours, so a later connect of theirs stays theirs.
+        if !status_says_connected(&out) || net::run_clean_async(&exe, &["disconnect"], 30_000).await.0 {
+            mark_owned(client, false);
         }
     }
 }
