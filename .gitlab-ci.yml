@@ -38,4 +38,5 @@ typecheck:
     - cd opencode-app
   script:
     - bun install --frozen-lockfile
-    - bun run typecheck:tsc
+    # One tsc at a time: three in parallel run the shared runner out of memory (exit 137).
+    - bun turbo typecheck:tsc --concurrency=1
