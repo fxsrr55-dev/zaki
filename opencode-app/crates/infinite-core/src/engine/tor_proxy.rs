@@ -41,6 +41,23 @@ fn shuffle_vec<T>(items: &mut [T]) {
     }
 }
 
+fn cookie_path() -> std::path::PathBuf {
+    user_data_dir().join("tor").join("control_auth_cookie")
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Tor's GeoIP folder (`<bundle>/data`, beside `Tor/`), when it ships.
+fn geo_dir(exe: &str) -> Option<std::path::PathBuf> {
+    Path::new(exe)
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("data"))
+        .filter(|d| d.join("geoip").exists())
+}
+
 fn tor_exe() -> String {
     let bundled: &[&str] = if cfg!(target_os = "windows") {
         &[r"tor\Tor\tor.exe", r"tor\tor.exe"]
@@ -140,19 +157,18 @@ pub(super) async fn start_tor() -> Value {
         // Removed first so it never grows across runs.
         let _ = std::fs::remove_file(dir.join("tor.log"));
         let log = dir.join("tor.log").to_string_lossy().replace('\\', "/");
+        // Cookie auth: without it any local program could reconfigure this Tor through the control port.
+        let _ = std::fs::remove_file(cookie_path());
+        let cookie = cookie_path().to_string_lossy().replace('\\', "/");
         let mut lines = vec![
             format!("Log notice file {log}"),
             format!("SocksPort 127.0.0.1:{TOR_SOCKS}"),
             format!("ControlPort 127.0.0.1:{TOR_CONTROL}"),
-            "CookieAuthentication 0".into(),
+            "CookieAuthentication 1".into(),
+            format!("CookieAuthFile {cookie}"),
             format!("DataDirectory {data}"),
         ];
-        if let Some(geo_dir) = Path::new(&exe)
-            .parent()
-            .and_then(|p| p.parent())
-            .map(|p| p.join("data"))
-            && geo_dir.join("geoip").exists()
-        {
+        if let Some(geo_dir) = geo_dir(&exe) {
             let g = geo_dir.to_string_lossy().replace('\\', "/");
             lines.push(format!("GeoIPFile {g}/geoip"));
             lines.push(format!("GeoIPv6File {g}/geoip6"));
@@ -226,7 +242,9 @@ pub(super) async fn rotate_tor() -> Value {
         return up;
     }
     let c = load_saved().country;
-    let exits = if c.is_empty() {
+    // Without GeoIP data Tor cannot place any exit in a country: ExitNodes={cc} with StrictNodes
+    // would leave it no exit at all, so the country only applies where the data ships.
+    let exits = if c.is_empty() || geo_dir(&tor_exe()).is_none() {
         "SETCONF ExitNodes StrictNodes".into()
     } else {
         format!(
@@ -243,10 +261,14 @@ pub(super) async fn rotate_tor() -> Value {
     };
     let reply = tokio::task::spawn_blocking(move || {
         let mut reply = String::new();
+        // A Tor started by an older version has no cookie and takes a bare AUTHENTICATE.
+        let auth = std::fs::read(cookie_path())
+            .map(|b| format!("AUTHENTICATE {}", hex(&b)))
+            .unwrap_or_else(|_| "AUTHENTICATE".into());
         if let Ok(mut sock) = TcpStream::connect(("127.0.0.1", TOR_CONTROL)) {
             let _ = sock.set_read_timeout(Some(Duration::from_secs(8)));
             let _ = sock.write_all(
-                format!("AUTHENTICATE\r\n{exits}\r\n{exclude}\r\nQUIT\r\n").as_bytes(),
+                format!("{auth}\r\n{exits}\r\n{exclude}\r\nQUIT\r\n").as_bytes(),
             );
             let _ = sock.read_to_string(&mut reply);
         }
@@ -754,6 +776,19 @@ pub(super) fn vpn_exe(client: &str) -> String {
 /// A CLI's first non-empty output line: the status bar has room for one.
 fn first_line(out: &str) -> &str {
     out.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("unknown error")
+}
+
+#[cfg(test)]
+mod tor_auth_tests {
+    #[test]
+    fn the_cookie_is_sent_as_lowercase_hex() {
+        assert_eq!(super::hex(&[0x00, 0xff, 0x10, 0xab]), "00ff10ab");
+    }
+
+    #[test]
+    fn no_geoip_means_no_country_filter() {
+        assert!(super::geo_dir(r"C:\nowhere\tor\Tor\tor.exe").is_none());
+    }
 }
 
 #[cfg(test)]
