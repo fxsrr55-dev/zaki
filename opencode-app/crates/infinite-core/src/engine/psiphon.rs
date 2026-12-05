@@ -360,6 +360,11 @@ pub(super) async fn rotate_psiphon() -> Value {
         .ok()
         .and_then(|g| g.last_vpn.get("PSIPHON").cloned())
         .unwrap_or_default();
+    // The official app keeps its own exit: a reconnect hands back the same address. Saying so lets
+    // Auto move on to the next route instead of spending every attempt here.
+    if tokio::task::spawn_blocking(app_port).await.ok().flatten().is_some() {
+        return json!({ "ok": false, "message": "The Psiphon app picks its own exit: change the region in the app to get a new IP." });
+    }
     let region = next_region(&previous);
     // A running core answers the already-active shortcut with its old address, so rotation has to
     // put it down before asking for another region.
