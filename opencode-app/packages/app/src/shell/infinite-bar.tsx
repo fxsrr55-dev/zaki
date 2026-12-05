@@ -312,7 +312,7 @@ export function InfiniteBar() {
           <span class="truncate text-v2-text-text-faint">
             {verboseStatus()
               ? [shownMode(), result()?.ip && `IP ${result()?.ip}`, result()?.message].filter(Boolean).join(" · ")
-              : `${shownMode()} · ${busy() ? busyWord() : result() === undefined ? "Checking…" : result()?.ok === false ? "Not connected" : "Working"}`}
+              : `${shownMode()} · ${busy() ? busyWord() : result() === undefined ? "Checking…" : result()?.ok === false ? "Not connected" : mode() === "NONE" ? "Direct" : "Connected"}`}
           </span>
         </span>
       </div>

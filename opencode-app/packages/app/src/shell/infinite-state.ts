@@ -44,7 +44,7 @@ export function setAdvancedMode(next: boolean) {
 }
 
 // Verbose status: when on, the bottom bar shows the full rotation detail (IP, reset seconds, "continue" sent…). Off by
-// default, the bar shows only the mode and a one-word state (Working, Changing IP, Not connected).
+// default, the bar shows only the mode and a one-word state (Connected, Direct, Changing IP, Not connected).
 // shortcut: kept in this app's local storage only, like Advanced mode.
 const verboseKey = "opencode.infinite.verbose"
 const readVerbose = () => {
