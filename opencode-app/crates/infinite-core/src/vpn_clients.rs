@@ -99,21 +99,40 @@ pub async fn installed(client: String) -> Result<serde_json::Value, String> {
     ))
 }
 
-/// Is the client connected right now? `mullvad status` prints "Connected" while up and
-/// "Disconnected" otherwise; `windscribe-cli status` prints "Connect state: Connected".
-/// Any other answer (binary missing, daemon down) means "not ours to stop", so a VPN the person
-/// runs on their own is never disconnected by a switch to None.
-pub fn is_connected(client: &str) -> bool {
-    let Ok(exe) = command_path(client) else {
-        return false;
-    };
-    if std::fs::metadata(&exe).is_err() {
-        return false;
-    }
-    let (_, out) = run_cli(&exe, &["status"]);
-    let text = out.to_ascii_lowercase();
+/// The client's executable, when it is installed.
+pub fn installed_exe(client: &str) -> Option<String> {
+    command_path(client).ok().filter(|exe| std::fs::metadata(exe).is_ok())
+}
+
+/// Reads a `status` answer: `mullvad status` prints "Connected" while up and "Disconnected"
+/// otherwise; `windscribe-cli status` prints "Connect state: Connected".
+pub fn status_says_connected(out: &str) -> bool {
     // "disconnected" contains "connected"; drop it before looking for the state word.
-    text.replace("disconnected", "").contains("connected")
+    out.to_ascii_lowercase().replace("disconnected", "").contains("connected")
+}
+
+/// A file per client the app itself connected. A switch to None disconnects only these, so a VPN
+/// the person started on their own is never touched. On disk, so it outlives an app restart.
+fn owned_marker(client: &str) -> std::path::PathBuf {
+    crate::host::state_dir().join(format!("vpn-owned-{}", client.to_ascii_lowercase()))
+}
+
+/// Records whether the app connected `client` (true after its connect, false after a disconnect).
+pub fn mark_owned(client: &str, owned: bool) {
+    let marker = owned_marker(client);
+    if owned {
+        if let Some(dir) = marker.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(marker, "");
+    } else {
+        let _ = std::fs::remove_file(marker);
+    }
+}
+
+/// Did the app connect `client` (and not disconnect it since)?
+pub fn is_owned(client: &str) -> bool {
+    owned_marker(client).exists()
 }
 
 /// Port of `pickLocation` (`vpn-clients.ts:60`).
@@ -185,6 +204,7 @@ pub async fn connect_client(
         )
     };
     if ok {
+        mark_owned(&client, true);
         Ok(serde_json::json!({ "ok": true, "message": connected_msg }))
     } else {
         let d = out.trim();
@@ -205,6 +225,9 @@ pub async fn disconnect_client(client: String) -> Result<serde_json::Value, Stri
         );
     }
     let (ok, _) = run_cli(&exe, &["disconnect"]);
+    if ok {
+        mark_owned(&client, false);
+    }
     let msg = if ok {
         format!("{name} disconnected.")
     } else {
@@ -215,7 +238,16 @@ pub async fn disconnect_client(client: String) -> Result<serde_json::Value, Stri
 
 #[cfg(test)]
 mod tests {
-    use super::{client_name, pick_location};
+    use super::{client_name, pick_location, status_says_connected};
+
+    #[test]
+    fn status_answers_are_read_right() {
+        assert!(status_says_connected("Connected to se-got-wg-001 in Gothenburg, Sweden"));
+        assert!(status_says_connected("Connect state: Connected"));
+        assert!(!status_says_connected("Disconnected"));
+        assert!(!status_says_connected("Connect state: Disconnected"));
+        assert!(!status_says_connected(""));
+    }
 
     #[test]
     fn picks_distinct_location_and_names() {

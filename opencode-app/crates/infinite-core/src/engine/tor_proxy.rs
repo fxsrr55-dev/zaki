@@ -699,6 +699,7 @@ pub(super) async fn rotate_vpn(client: &str) -> Result<Value, String> {
                 "message": format!("Mullvad did not connect: {}", first_line(&out))
             }));
         }
+        crate::vpn_clients::mark_owned(client, true);
         if let Ok(mut g) = st().lock() {
             if let Some(loc) = location.clone() {
                 g.last_vpn.insert(client.to_string(), loc);
@@ -721,6 +722,7 @@ pub(super) async fn rotate_vpn(client: &str) -> Result<Value, String> {
                 "message": format!("Windscribe did not connect: {}", first_line(&out))
             }));
         }
+        crate::vpn_clients::mark_owned(client, true);
         if let Ok(mut g) = st().lock() {
             if let Some(loc) = location {
                 g.last_vpn.insert(client.to_string(), loc);
