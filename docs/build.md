@@ -23,7 +23,7 @@ The CLI embeds `packages/app/dist`, so a UI change needs this build before eithe
 
 ## Rune desktop
 
-`build-rune.ts` stages a CLI that is already built and the Tor, WARP, Psiphon and Lantern helpers from `packages/desktop/resources` (`tor/Tor/tor.exe`, `bin/wireproxy.exe`, `bin/psiphon-tunnel-core.exe` and `bin/lantern-radiance.exe` on Windows, `bin/wireproxy-linux-x64` on Linux; they are not in git). URnetwork needs no staged helper: it is a hosted proxy, and the API creates the free account on first use. Build the web UI and the CLI first:
+`build-rune.ts` stages a CLI that is already built and the Tor and WARP helpers from `packages/desktop/resources` (`tor/Tor/tor.exe` and `bin/wireproxy.exe` on Windows, `bin/wireproxy-linux-x64` on Linux; they are not in git). Psiphon and Lantern are not shipped: the engine runs a `psiphon-tunnel-core.exe` / `lantern-radiance.exe` the user installs (`OPENCODE_PSIPHON_CORE` / `OPENCODE_LANTERN_CORE`, `PATH`, or `%LOCALAPPDATA%\Programs\Psiphon3` / `%LOCALAPPDATA%\Programs\Lantern`). URnetwork needs no staged helper: it is a hosted proxy, and the API creates the free account on first use. Build the web UI and the CLI first:
 
 ```bash
 export OPENCODE_CHANNEL=latest OPENCODE_VERSION=2.62.2

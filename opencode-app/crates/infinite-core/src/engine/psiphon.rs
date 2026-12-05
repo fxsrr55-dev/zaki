@@ -223,7 +223,7 @@ pub(super) async fn start_psiphon(region: &str) -> Value {
     if !exe.exists() {
         return json!({
             "ok": false,
-            "message": "Psiphon is not installed: place psiphon-tunnel-core.exe in the app's resources/bin, or install the Psiphon client."
+            "message": "Psiphon is not installed: the app does not ship it. Put your own psiphon-tunnel-core.exe in %LOCALAPPDATA%\\Programs\\Psiphon3, on PATH, or set OPENCODE_PSIPHON_CORE."
         });
     }
     let config = match write_config(&region) {

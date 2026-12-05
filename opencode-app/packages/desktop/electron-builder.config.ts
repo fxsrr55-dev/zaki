@@ -135,7 +135,7 @@ const getBase = (appId: string): Configuration => {
         to: "bin",
         filter:
           target.os === "win32"
-            ? ["wireproxy.exe", "psiphon-tunnel-core.exe", "lantern-radiance.exe"]
+            ? ["wireproxy.exe"]
             : target.os === "linux"
               ? [`wireproxy-linux-${target.cpu}`]
               : [`wireproxy-darwin-${target.cpu}`],
