@@ -243,13 +243,19 @@ fn handle_gate_client(mut client: TcpStream) {
     let is_connect = req_head.starts_with(b"CONNECT ");
     let deadline = Instant::now() + Duration::from_millis(GATE_WAIT_MS);
     while Instant::now() < deadline {
-        let Some(target) = upstream_url().and_then(|u| url::Url::parse(&u).ok()) else {
-            // NONE is the user's choice of no proxy, not a gap between tunnels: go direct, so a
-            // service spawned under another mode keeps working without a restart.
-            if load_saved().mode == "NONE" {
-                gate_direct(client, req_head, is_connect);
-                return;
-            }
+        // NONE turns the app's routes off, not the user's own: their proxy if they have one, else
+        // direct. It is not a gap between tunnels, so nothing waits.
+        let upstream = match upstream_url() {
+            None if load_saved().mode == "NONE" => match own_proxy(|k| std::env::var(k).ok()) {
+                Some(u) => Some(u),
+                None => {
+                    gate_direct(client, req_head, is_connect);
+                    return;
+                }
+            },
+            other => other,
+        };
+        let Some(target) = upstream.and_then(|u| url::Url::parse(&u).ok()) else {
             std::thread::sleep(Duration::from_millis(400));
             continue;
         };
@@ -294,6 +300,26 @@ fn handle_gate_client(mut client: TcpStream) {
         return;
     }
     let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n");
+}
+
+/// The user's own http proxy from the app's environment, if any. One of the app's own ports (an
+/// app started from a shell that already points at it) does not count.
+fn own_proxy(var: impl Fn(&str) -> Option<String>) -> Option<String> {
+    const OURS: [u16; 6] = [18118, 18119, 18120, 19050, 40000, 40001];
+    let raw = ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"]
+        .into_iter()
+        .find_map(|k| var(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))?;
+    let with_scheme = if raw.contains("://") { raw } else { format!("http://{raw}") };
+    let url = url::Url::parse(&with_scheme).ok()?;
+    // shortcut: only http:// proxies; a socks5:// or https:// one goes direct. Add when asked.
+    if url.scheme() != "http" {
+        return None;
+    }
+    let local = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "[::1]" | "::1"));
+    if local && OURS.contains(&url.port_or_known_default()?) {
+        return None;
+    }
+    Some(with_scheme)
 }
 
 /// Where a request to the gate goes when there is no proxy, and the bytes the site gets first:
@@ -635,7 +661,24 @@ pub(super) fn ensure_proxy_gate_for_mode(mode: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{direct_target, parse_ipify, socks_addr};
+    use super::{direct_target, own_proxy, parse_ipify, socks_addr};
+
+    #[test]
+    fn none_keeps_the_users_own_proxy() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |k: &str| pairs.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string())
+        };
+        assert_eq!(
+            own_proxy(env(&[("HTTPS_PROXY", "http://proxy.corp:3128")])),
+            Some("http://proxy.corp:3128".into())
+        );
+        assert_eq!(own_proxy(env(&[("http_proxy", "proxy.corp:8080")])), Some("http://proxy.corp:8080".into()));
+        assert_eq!(own_proxy(env(&[("HTTPS_PROXY", "http://127.0.0.1:18120")])), None);
+        assert_eq!(own_proxy(env(&[("HTTPS_PROXY", "http://localhost:40000")])), None);
+        assert_eq!(own_proxy(env(&[("ALL_PROXY", "socks5://127.0.0.1:1080")])), None);
+        assert_eq!(own_proxy(env(&[("HTTPS_PROXY", " ")])), None);
+        assert_eq!(own_proxy(env(&[])), None);
+    }
 
     #[test]
     fn no_proxy_goes_straight_to_the_site() {

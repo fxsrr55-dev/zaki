@@ -403,8 +403,11 @@ pub fn bottom_bar<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
             busy_word
         } else if st.status_ok == Some(false) {
             "Not connected"
+        } else if st.mode == "NONE" {
+            // No route of the app is on; "Working" read as busy.
+            "Direct"
         } else {
-            "Working"
+            "Connected"
         };
         format!("{mode_text} · {state_word}")
     };
