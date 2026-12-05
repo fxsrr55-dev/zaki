@@ -13,6 +13,8 @@ const Result = Schema.Struct({
 
 export const InfiniteGetMode = Rpc.make("InfiniteGetMode", { success: Mode })
 
+export const InfiniteDiagnosticsLogs = Rpc.make("InfiniteDiagnosticsLogs", { success: Schema.String })
+
 export const InfiniteSetMode = Rpc.make("InfiniteSetMode", { payload: { mode: Pick }, success: Result })
 
 
@@ -172,6 +174,7 @@ export const InfiniteRpcs = RpcGroup.make(
   InfiniteGetOptions,
   InfiniteSetOptions,
   InfiniteGetMode,
+  InfiniteDiagnosticsLogs,
   InfiniteSetMode,
   InfiniteNewIp,
   InfiniteStop,

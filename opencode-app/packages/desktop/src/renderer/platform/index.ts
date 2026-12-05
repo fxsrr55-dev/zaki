@@ -63,6 +63,7 @@ export function createDesktopPlatform(api: ElectronAPI, windowState: DesktopWind
     onDeepLinks: createDeepLinks(api),
     infinite: {
       getMode: () => api.infiniteGetMode(),
+      diagnosticsLogs: () => api.infiniteDiagnosticsLogs(),
       setMode: (mode) => api.infiniteSetMode(mode),
       newIp: () => api.infiniteNewIp(),
       stop: () => api.infiniteStop(),

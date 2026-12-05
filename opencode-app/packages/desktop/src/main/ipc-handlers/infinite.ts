@@ -10,6 +10,7 @@ import {
   checkIp,
   clearBurned,
   fetchList,
+  diagnosticsLogs,
   getMode,
   getOptions,
   getTokenStats,
@@ -254,6 +255,7 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
 
     return InfiniteRpcs.of({
       InfiniteGetMode: () => Effect.sync(getMode),
+      InfiniteDiagnosticsLogs: () => Effect.sync(diagnosticsLogs),
       InfiniteSetMode: ({ mode }) => (mode === "NONE" ? noneFlow() : setModeFlow(mode)).pipe(Effect.map(wireResult)),
       InfiniteNewIp: () => newIpFlow().pipe(Effect.map(wireResult)),
       InfiniteProvidersStatus: () => recover(Effect.promise(() => providerStatus()), emptyProviders),

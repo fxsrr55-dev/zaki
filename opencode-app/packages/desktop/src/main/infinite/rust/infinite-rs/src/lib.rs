@@ -412,6 +412,15 @@ pub fn known_ip() -> napi::Result<String> {
     })
 }
 
+/// `diagnosticsLogs`.
+#[napi(js_name = "diagnosticsLogs")]
+pub fn diagnostics_logs() -> napi::Result<String> {
+    run(move || {
+        let out = port::diagnostics_logs()?;
+        crate::js::to_json(&out)
+    })
+}
+
 /// `cleanTrailingRetries`.
 #[napi(js_name = "cleanTrailingRetries")]
 pub async fn clean_trailing_retries(session_id: String) -> napi::Result<String> {
