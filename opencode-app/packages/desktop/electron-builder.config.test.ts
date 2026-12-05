@@ -150,7 +150,7 @@ test("shared packaging defaults", async () => {
     { from: "resources/native", to: "native" },
     { from: "resources/icons", to: "icons", filter: ["icon.ico", "icon.png", "dock.png"] },
     { from: "resources/tor", to: "tor" },
-    { from: "resources/bin", to: "bin", filter: ["wireproxy.exe", "psiphon-tunnel-core.exe", "lantern-radiance.exe"] },
+    { from: "resources/bin", to: "bin", filter: ["wireproxy.exe"] },
   ])
 })
 

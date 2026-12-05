@@ -6,11 +6,10 @@ export type RuneToolCopy = { from: string; to: string }
 
 export type RuneToolPlan = { copies: RuneToolCopy[]; missing: string[] }
 
-// Tor, the WARP tunnel and Psiphon ship beside the app as plain binaries: the engine looks for
-// <exe dir>/resources/tor/Tor/tor.exe and <exe dir>/resources/bin/{wireproxy,psiphon-tunnel-core,lantern-radiance}[.exe].
+// Tor and the WARP tunnel ship beside the app as plain binaries: the engine looks for
+// <exe dir>/resources/tor/Tor/tor.exe and <exe dir>/resources/bin/wireproxy[.exe].
 // The Electron package stages them through electron-builder.config.ts; the Rune package copies the
-// target platform's helpers itself, or Tor, built-in WARP and Psiphon fail at connect time with "missing from
-// this build".
+// target platform's helpers itself, or Tor and built-in WARP fail at connect time with "missing from this build".
 export function runeToolPlan(platform: NodeJS.Platform, resources: string, arch: string): RuneToolPlan {
   const copies: RuneToolCopy[] = []
   const missing: string[] = []
@@ -23,10 +22,11 @@ export function runeToolPlan(platform: NodeJS.Platform, resources: string, arch:
     else missing.push(tor)
   }
 
-  // Psiphon and Lantern only ship a Windows engine here; the other platforms carry just the WARP tunnel.
+  // Psiphon and Lantern are not shipped: the engine runs a core the user installs
+  // (%LOCALAPPDATA%\Programs\{Psiphon3,Lantern}, PATH or OPENCODE_{PSIPHON,LANTERN}_CORE).
   const tools =
     platform === "win32"
-      ? ["wireproxy.exe", "psiphon-tunnel-core.exe", "lantern-radiance.exe"]
+      ? ["wireproxy.exe"]
       : platform === "linux"
         ? ["wireproxy-linux-" + arch]
         : ["wireproxy-darwin-" + arch]

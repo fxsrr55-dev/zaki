@@ -46,10 +46,14 @@ fn core_exe() -> PathBuf {
         }
     }
     if cfg!(target_os = "windows") {
-        let installed: Vec<PathBuf> = [r"C:\Program Files\Lantern\lantern-radiance.exe"]
+        let mut installed: Vec<PathBuf> = [r"C:\Program Files\Lantern\lantern-radiance.exe"]
             .into_iter()
             .map(PathBuf::from)
             .collect();
+        // The app does not ship Lantern; a copy the user keeps here survives app updates.
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            installed.push(local.join("Programs").join("Lantern").join("lantern-radiance.exe"));
+        }
         if let Some(found) = installed.into_iter().find(|p| p.exists()) {
             return found;
         }
@@ -197,7 +201,7 @@ pub(super) async fn start_lantern(filter: &str) -> Value {
     if !exe.exists() {
         return json!({
             "ok": false,
-            "message": "Lantern is not installed: place lantern-radiance.exe in the app's resources/bin, or install the Lantern client."
+            "message": "Lantern is not installed: the app does not ship it. Put your own lantern-radiance.exe in %LOCALAPPDATA%\\Programs\\Lantern, on PATH, or set OPENCODE_LANTERN_CORE."
         });
     }
     let server = {
@@ -326,7 +330,7 @@ async fn start_lantern_tagged(filter: &str, server: &str) -> Value {
     if !exe.exists() {
         return json!({
             "ok": false,
-            "message": "Lantern is not installed: place lantern-radiance.exe in the app's resources/bin."
+            "message": "Lantern is not installed: the app does not ship it. Put your own lantern-radiance.exe in %LOCALAPPDATA%\\Programs\\Lantern, on PATH, or set OPENCODE_LANTERN_CORE."
         });
     }
     let child = match spawn_core(&exe, server) {

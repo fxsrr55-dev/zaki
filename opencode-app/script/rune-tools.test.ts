@@ -16,19 +16,17 @@ async function touch(file: string) {
 }
 
 describe("runeToolPlan", () => {
-  test("windows needs portable Tor, the tunnel and the Psiphon core", async () => {
+  test("windows needs portable Tor, and the tunnel", async () => {
     const resources = await scratch()
     await touch(path.join(resources, "tor", "Tor", "tor.exe"))
     await touch(path.join(resources, "bin", "wireproxy.exe"))
-    await touch(path.join(resources, "bin", "psiphon-tunnel-core.exe"))
-    await touch(path.join(resources, "bin", "lantern-radiance.exe"))
 
     const plan = runeToolPlan("win32", resources, "x64")
 
     expect(plan.missing).toEqual([])
     expect(plan.copies).toEqual([
       { from: path.join(resources, "tor"), to: "tor" },
-      ...["wireproxy.exe", "psiphon-tunnel-core.exe", "lantern-radiance.exe"].map((tool) => ({
+      ...["wireproxy.exe"].map((tool) => ({
         from: path.join(resources, "bin", tool),
         to: path.join("bin", tool),
       })),
@@ -45,8 +43,6 @@ describe("runeToolPlan", () => {
     expect(plan.missing).toEqual([
       path.join(resources, "tor", "Tor", "tor.exe"),
       path.join(resources, "bin", "wireproxy.exe"),
-      path.join(resources, "bin", "psiphon-tunnel-core.exe"),
-      path.join(resources, "bin", "lantern-radiance.exe"),
     ])
     await rm(resources, { recursive: true, force: true })
   })
@@ -73,8 +69,6 @@ describe("stageRuneTools", () => {
     const outDir = await scratch()
     await touch(path.join(resources, "tor", "Tor", "tor.exe"))
     await touch(path.join(resources, "bin", "wireproxy.exe"))
-    await touch(path.join(resources, "bin", "psiphon-tunnel-core.exe"))
-    await touch(path.join(resources, "bin", "lantern-radiance.exe"))
 
     await stageRuneTools({ outDir, resources, platform: "win32", arch: "x64", requireTools: true })
 
