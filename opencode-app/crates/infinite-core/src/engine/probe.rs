@@ -225,6 +225,9 @@ pub(super) async fn probe_ip_impl(
     }
     .await;
 
+    // Let the run settle before the session is deleted: deleting it mid-drain is what left the
+    // client asking /inbox, /permission and /form for a session that no longer existed (the 404s).
+    tokio::time::sleep(Duration::from_millis(800)).await;
     // A probe is thrown away, never kept: three tries, then the next cleanup pass finds it by title.
     let mut del_ok = false;
     for attempt in 0..3 {
@@ -651,6 +654,7 @@ async fn hunt_chain(
     let mut stage = 0usize;
     let mut broken = 0i64;
     let mut rotate_fails = 0i64;
+    let mut limit_streak = 0i64;
     // A None that cuts in while the hunt runs must stop it: otherwise the hunt keeps connecting
     // routes after the person asked for no proxy, and a VPN client has no port to be noticed by.
     let cut_ticket = switch_ticket();
@@ -777,6 +781,17 @@ async fn hunt_chain(
             }
             warp_direct_stop().await;
             drop_gate_tunnels();
+        }
+        // The same account answering "limit" on two fresh exits is spent, not the route: stop
+        // making probe sessions and let Auto move on. Waking one probe per try was the cascade of
+        // twelve sessions in a row, each one a "Failed to drain Session" and a 404 after its delete.
+        if state == "limit" {
+            limit_streak += 1;
+            if limit_streak >= 2 {
+                break;
+            }
+        } else {
+            limit_streak = 0;
         }
         broken = if state == "failed" { broken + 1 } else { 0 };
         let bmax = if get_mode()?.as_str() == Some("PROXY") {
