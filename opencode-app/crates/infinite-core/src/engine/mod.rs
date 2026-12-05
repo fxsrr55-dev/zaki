@@ -717,24 +717,11 @@ pub async fn set_mode(next: String) -> Result<Value, String> {
 
 /// Port of `proxyEnv` (`infinite.ts:448`).
 pub fn proxy_env() -> Result<Value, String> {
-    let mode = load_saved().mode;
-    // Psiphon and Lantern restart their engine on every rotation; the gate holds requests through
-    // that gap, as it does for WARP.
-    let gated = matches!(mode.as_str(), "WARP" | "PROXY" | "PSIPHON" | "LANTERN" | "URNETWORK");
-    if gated {
-        spawn_proxy_gate(GATE_PORT);
-    }
-    if mode == "SOCKS" {
-        spawn_socks_bridge(SOCKS_HTTP, false);
-    }
-    let url = if gated {
-        Some(format!("http://127.0.0.1:{GATE_PORT}"))
-    } else {
-        upstream_url()
-    };
-    let Some(url) = url else {
-        return Ok(serde_json::json!({}));
-    };
+    // Every mode goes through the gate: it reads the saved mode on each connection, so a service
+    // spawned (or kept running) under one mode follows a later switch without a restart. It holds
+    // requests while a tunnel restarts, and goes direct only in NONE.
+    ensure_proxy_gate_for_mode(&load_saved().mode);
+    let url = format!("http://127.0.0.1:{GATE_PORT}");
     let skip = "127.0.0.1,localhost,::1";
     Ok(serde_json::json!({
         "HTTP_PROXY": url,
