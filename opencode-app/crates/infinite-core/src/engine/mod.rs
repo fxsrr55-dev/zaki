@@ -61,6 +61,9 @@ const PROBE_MODEL: &str = "opencode/deepseek-v4.1-flash-free";
 const LIMIT_ERROR: &str = "provider.free-limit";
 const LIMIT_FRESH_MS: f64 = 60_000.0;
 const RENDERER_QUIET_MS: f64 = 5_000.0;
+/// How long a finished probe stays blocked. Its own free-limit event can reach the watcher after
+/// the probe deleted the session, and queueing it for a resume is what woke a dead session.
+const PROBE_DONE_MS: f64 = 5.0 * 60_000.0;
 const AUTO_RESUME_TEXT: &str = "The free usage limit was hit. The IP has been changed and the limit is gone. Continue the previous request from where it stopped, without repeating completed work.";
 const MODES: [&str; 9] = [
     "WARP",
@@ -121,6 +124,9 @@ pub(self) struct State {
     known: HashMap<String, String>,
     resumed_at: HashMap<String, f64>,
     probing: HashSet<String>,
+    /// Probes that already deleted their session, with the time they finished, so a late
+    /// free-limit event is not queued as a chat waiting for a resume.
+    probe_done: HashMap<String, f64>,
     probes_cleaned: bool,
     gates: HashSet<u16>,
     gate_streams: Vec<(u64, TcpStream)>,
@@ -1792,8 +1798,14 @@ pub fn is_session_blocked(
     if g.probing.contains(&session_id) {
         return Ok(Value::Bool(true));
     }
+    let t = now.unwrap_or_else(now_ms);
+    if g.probe_done
+        .get(&session_id)
+        .is_some_and(|&done| t - done < PROBE_DONE_MS)
+    {
+        return Ok(Value::Bool(true));
+    }
     if !from_stream {
-        let t = now.unwrap_or_else(now_ms);
         if let Some(&resumed) = g.resumed_at.get(&session_id)
             && t - resumed < RENDERER_QUIET_MS
         {
@@ -1954,8 +1966,9 @@ pub async fn clean_trailing_retries(session_id: String) -> Result<Value, String>
 #[cfg(test)]
 mod tests {
     use super::{
-        SwitchPlan, burned_expired, cut_after, decide, next_switch_ticket, switch_ticket, take_cut_ticket, find_trailing_barren_resume_id, limit_retry,
-        limit_session, lock, lock_holder, mode_port, parse_socks, plan_switch, unlock_epoch,
+        PROBE_DONE_MS, SwitchPlan, burned_expired, cut_after, decide, is_session_blocked, limit_retry,
+        limit_session, lock, lock_holder, mode_port, next_switch_ticket, now_ms, parse_socks,
+        plan_switch, st, switch_ticket, take_cut_ticket, find_trailing_barren_resume_id, unlock_epoch,
     };
 
     #[test]
@@ -2051,5 +2064,22 @@ mod tests {
                 .is_empty()
         );
         unlock_epoch(taken).unwrap();
+    }
+
+    #[test]
+    fn a_finished_probe_stays_blocked_for_a_late_limit_event() {
+        let fresh = "ses_probe_done_fresh";
+        let old = "ses_probe_done_old";
+        {
+            let mut g = st().lock().unwrap();
+            g.probe_done.insert(fresh.into(), now_ms());
+            g.probe_done.insert(old.into(), now_ms() - PROBE_DONE_MS - 1.0);
+        }
+        assert_eq!(is_session_blocked(fresh.into(), true, None).unwrap(), true);
+        assert_eq!(is_session_blocked(old.into(), true, None).unwrap(), false);
+        if let Ok(mut g) = st().lock() {
+            g.probe_done.remove(fresh);
+            g.probe_done.remove(old);
+        }
     }
 }

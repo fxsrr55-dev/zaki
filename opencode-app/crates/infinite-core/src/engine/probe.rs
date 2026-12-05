@@ -255,6 +255,11 @@ pub(super) async fn probe_ip_impl(
     }
     if let Ok(mut g) = st().lock() {
         g.probing.remove(&id);
+        // The prompt's own free-limit event can land after this point. Keep the id blocked for a
+        // while so the watcher does not queue a session that is already gone for a resume.
+        let done = now_ms();
+        g.probe_done.retain(|_, at| done - *at < super::PROBE_DONE_MS);
+        g.probe_done.insert(id, done);
     }
     Ok(outcome)
 }
