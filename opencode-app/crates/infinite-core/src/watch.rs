@@ -115,6 +115,18 @@ struct WatchState {
     last: f64,
     streak: i64,
     swapped_at: f64,
+    /// Automatic retries since the last limit event or working rotation.
+    retries: u32,
+}
+
+/// How long a failed rotation waits before it is tried again for chats still waiting.
+const LIMIT_RETRY_MS: u64 = 180_000;
+/// Automatic retries in a row; after that only a new limit event or the person starts another.
+const LIMIT_RETRIES: u32 = 3;
+
+/// Try the rotation again later? Only while chats wait, not after a None that cut in, and a few times at most.
+fn should_retry(result: &Value, waiting: bool, retries: u32) -> bool {
+    waiting && result["superseded"].as_bool() != Some(true) && retries < LIMIT_RETRIES
 }
 
 static WATCH_STATE: OnceLock<Mutex<WatchState>> = OnceLock::new();
@@ -124,6 +136,7 @@ fn wst() -> &'static Mutex<WatchState> {
             last: 0.0,
             streak: 0,
             swapped_at: 0.0,
+            retries: 0,
         })
     })
 }
@@ -319,6 +332,29 @@ pub fn start_background_watch(
     });
 }
 
+/// The delayed retry, boxed with an explicit `Send` type: spawning `trigger_rotate_async` from
+/// inside itself is a type cycle the compiler cannot prove `Send` through.
+fn retry_later(
+    sidecar_url: Arc<dyn Fn() -> Option<(String, Option<String>)> + Send + Sync>,
+    restart_sidecar: RestartSidecarFn,
+    on_update: OnStatusFn,
+    command_cli: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+    Box::pin(async move {
+        tokio::time::sleep(Duration::from_millis(LIMIT_RETRY_MS)).await;
+        trigger_rotate_async(
+            "free limit still reached".into(),
+            String::new(),
+            false,
+            sidecar_url,
+            restart_sidecar,
+            on_update,
+            command_cli,
+        )
+        .await;
+    })
+}
+
 async fn trigger_rotate_async(
     why: String,
     session_id: String,
@@ -342,6 +378,8 @@ async fn trigger_rotate_async(
     }
     if !session_id.is_empty() {
         pending_insert(&session_id);
+        // A new limit event starts a new round of automatic retries.
+        wst().lock().unwrap().retries = 0;
     }
     let (last, streak) = {
         let mut g = wst().lock().unwrap();
@@ -406,14 +444,33 @@ async fn trigger_rotate_async(
     // an address that still says "limit" is spent, so the next one is tried before the wait ends.
     let res = rotate_until_answer(budget).await;
     let _ = unlock_epoch(epoch);
-    let Ok(r) = res else { return };
-    let msg = r["message"].as_str().unwrap_or("").to_string();
-    on_update(msg.clone(), r["ip"].as_str().map(ToOwned::to_owned));
+    let r = res.unwrap_or(Value::Null);
+    if !r.is_null() {
+        on_update(r["message"].as_str().unwrap_or("").into(), r["ip"].as_str().map(ToOwned::to_owned));
+    }
     // A rotation that found no working address is not a reason to wake the chats: they would each
-    // drain on the same spent IP and fail with the free limit. Keep them pending for the next try.
+    // drain on the same spent IP and fail with the free limit. They stay pending, and since a
+    // waiting chat sends no new limit event, the rotation itself is tried again a little later.
     if r["ok"].as_bool() != Some(true) {
+        let again = {
+            let mut g = wst().lock().unwrap();
+            let again = should_retry(&r, !pending_is_empty(), g.retries);
+            if again {
+                g.retries += 1;
+            }
+            again
+        };
+        if again {
+            let _ = auto_status(
+                "no working address yet; waiting chats stay paused, trying again in 3 minutes".into(),
+                None,
+                None,
+            );
+            runtime().spawn(retry_later(sidecar_url, restart_sidecar, on_update, _command_cli));
+        }
         return;
     }
+    wst().lock().unwrap().retries = 0;
     let mode = get_mode().ok().and_then(|v| v.as_str().map(ToOwned::to_owned)).unwrap_or_default();
     if mode != "WARP" && mode != "PROXY" {
         restart_sidecar();
@@ -423,5 +480,21 @@ async fn trigger_rotate_async(
     }
     for sid in pending_take_all() {
         let _ = resume_session(sid).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LIMIT_RETRIES, should_retry};
+    use serde_json::json;
+
+    #[test]
+    fn a_failed_rotation_is_retried_only_while_chats_wait() {
+        let failed = json!({ "ok": false });
+        assert!(should_retry(&failed, true, 0));
+        assert!(!should_retry(&failed, false, 0), "no chat waits");
+        assert!(!should_retry(&failed, true, LIMIT_RETRIES), "retries used up");
+        assert!(!should_retry(&json!({ "ok": false, "superseded": true }), true, 0), "None cut in");
+        assert!(should_retry(&serde_json::Value::Null, true, 0), "an error result is retried too");
     }
 }
