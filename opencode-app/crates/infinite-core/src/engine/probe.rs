@@ -660,10 +660,12 @@ async fn hunt_chain(
     let mut broken = 0i64;
     let mut rotate_fails = 0i64;
     let mut limit_streak = 0i64;
+    let mut tries = 0i64;
     // A None that cuts in while the hunt runs must stop it: otherwise the hunt keeps connecting
     // routes after the person asked for no proxy, and a VPN client has no port to be noticed by.
     let cut_ticket = switch_ticket();
     for attempt in 1..=max {
+        tries = attempt;
         if cut_after(cut_ticket) {
             let _ = auto_status("auto-rotate stopped: no proxy (NONE).".into(), Some(true), time_str);
             return Ok(superseded());
@@ -790,9 +792,10 @@ async fn hunt_chain(
         // The same account answering "limit" on two fresh exits is spent, not the route: stop
         // making probe sessions and let Auto move on. Waking one probe per try was the cascade of
         // twelve sessions in a row, each one a "Failed to drain Session" and a 404 after its delete.
+        // A route picked by hand has nowhere to move on to, so it gets a few more fresh exits.
         if state == "limit" {
             limit_streak += 1;
-            if limit_streak >= 2 {
+            if limit_streak >= limit_streak_max(load_saved().auto_route) {
                 break;
             }
         } else {
@@ -815,9 +818,25 @@ async fn hunt_chain(
     if cut_after(cut_ticket) {
         return Ok(superseded());
     }
-    let msg = format!("no free IP after {max} tries");
+    let unit = if tries == 1 { "try" } else { "tries" };
+    let msg = format!("no free IP after {tries} {unit}");
     let _ = auto_status(format!("auto-rotate failed: {msg}"), Some(true), time_str);
     Ok(serde_json::json!({ "ok": false, "message": msg, "exhausted": true }))
+}
+
+/// "limit" answers in a row before the hunt stops: Auto moves on to the next route after two, a
+/// route picked by hand keeps trying fresh exits a little longer.
+fn limit_streak_max(auto_route: bool) -> i64 {
+    if auto_route { 2 } else { 5 }
+}
+
+#[cfg(test)]
+mod limit_streak_tests {
+    #[test]
+    fn a_hand_picked_route_tries_longer_than_auto() {
+        assert_eq!(super::limit_streak_max(true), 2);
+        assert!(super::limit_streak_max(false) > super::limit_streak_max(true));
+    }
 }
 
 #[cfg(test)]

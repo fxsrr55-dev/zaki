@@ -106,8 +106,17 @@ fn parse_account(text: &str) -> Option<Account> {
 /// Reads the credential from the OS store. A plain `urnetwork.json` left by an older version is
 /// moved into the store and deleted; it stays only where no store is available.
 fn read_account() -> Option<Account> {
-    if let Some(account) = keystore().and_then(|e| e.get_password().ok()).and_then(|t| parse_account(&t)) {
-        return Some(account);
+    if let Some(entry) = keystore() {
+        // Raw UTF-8 bytes first (current format); a string saved by 2.63.0 reads back through get_password.
+        let stored = entry
+            .get_secret()
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|t| parse_account(&t))
+            .or_else(|| entry.get_password().ok().and_then(|t| parse_account(&t)));
+        if let Some(account) = stored {
+            return Some(account);
+        }
     }
     let account = parse_account(&std::fs::read_to_string(account_path()).ok()?)?;
     let _ = save_account(&account);
@@ -116,7 +125,9 @@ fn read_account() -> Option<Account> {
 
 fn save_account(account: &Account) -> Result<(), String> {
     let text = json!({ "jwt": account.jwt, "seedphrase": account.seedphrase }).to_string();
-    if keystore().is_some_and(|e| e.set_password(&text).is_ok()) {
+    // Bytes, not a password: Windows stores a password as UTF-16 (1280 chars max) but a secret as
+    // raw bytes (2560), and a JWT plus a seedphrase can pass 1280.
+    if keystore().is_some_and(|e| e.set_secret(text.as_bytes()).is_ok()) {
         let _ = std::fs::remove_file(account_path());
         return Ok(());
     }
@@ -300,5 +311,18 @@ mod tests {
         assert_eq!((a.jwt.as_str(), a.seedphrase.as_str()), ("j", "s"));
         assert!(parse_account(r#"{"jwt":"","seedphrase":"s"}"#).is_none());
         assert!(parse_account("not json").is_none());
+    }
+
+    /// A credential past the 1280-char password limit round-trips as bytes. Uses its own entry, never
+    /// the real one; skipped where no store exists (CI on Linux has no Secret Service).
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn a_long_credential_fits_the_windows_store() {
+        let entry = keyring::Entry::new("opencode-infinite-test", "urnetwork-long").unwrap();
+        let text = format!(r#"{{"jwt":"{}","seedphrase":"s"}}"#, "j".repeat(2000));
+        entry.set_secret(text.as_bytes()).unwrap();
+        let back = String::from_utf8(entry.get_secret().unwrap()).unwrap();
+        let _ = entry.delete_credential();
+        assert_eq!(parse_account(&back).unwrap().jwt.len(), 2000);
     }
 }
