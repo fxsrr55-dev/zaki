@@ -524,8 +524,8 @@ pub fn upstream_url() -> Option<String> {
         "TOR" => Some(format!("http://127.0.0.1:{TOR_HTTP}")),
         "PROXY" => s.proxy,
         "SOCKS" => Some(format!("http://127.0.0.1:{SOCKS_HTTP}")),
-        "PSIPHON" => Some(format!("http://127.0.0.1:{PSIPHON_HTTP}")),
-        "LANTERN" => Some(format!("http://127.0.0.1:{LANTERN_HTTP}")),
+        "PSIPHON" => Some(format!("http://127.0.0.1:{}", psiphon::http_port())),
+        "LANTERN" => Some(format!("http://127.0.0.1:{}", lantern::http_port())),
         "URNETWORK" => Some(s.urn_proxy).filter(|u| !u.is_empty()),
         _ => None,
     }
@@ -1097,8 +1097,8 @@ pub(self) fn mode_port(mode: &str) -> Option<u16> {
     match mode {
         "WARP" => Some(WARP_DIRECT_PORT),
         "TOR" => Some(TOR_SOCKS),
-        "PSIPHON" => Some(PSIPHON_HTTP),
-        "LANTERN" => Some(LANTERN_HTTP),
+        "PSIPHON" => Some(psiphon::http_port()),
+        "LANTERN" => Some(lantern::http_port()),
         _ => None,
     }
 }
@@ -1360,10 +1360,10 @@ pub async fn check_ip() -> Result<Value, String> {
         let _ = start_tor().await;
     }
     // Only a core that is down gets started: a running one that missed a single check keeps its tunnel.
-    if mode == "PSIPHON" && !local_listening(PSIPHON_HTTP) {
+    if mode == "PSIPHON" && !local_listening(psiphon::http_port()) {
         let _ = start_psiphon(&load_saved().country).await;
     }
-    if mode == "LANTERN" && !local_listening(LANTERN_HTTP) {
+    if mode == "LANTERN" && !local_listening(lantern::http_port()) {
         let _ = start_lantern(&load_saved().country).await;
     }
     if mode == "URNETWORK" && load_saved().urn_proxy.is_empty() {
