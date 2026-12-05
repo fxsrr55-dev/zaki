@@ -1,9 +1,9 @@
-version: 2.2.40
+version: 2.63.0
 files:
-  - url: https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.62.7/OpenCode-Infinite.AppImage
-    sha512: vUEOIBPV8lX64RHDpv6/H8sONOpqPD68K8BFoSdQqq3FmSmJU+RFhVlTG6Ns1jOSiYXBpSmOrDqW6WZYm3oA+w==
-    size: 342283728
-    blockMapSize: 357860
-path: https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.62.7/OpenCode-Infinite.AppImage
-sha512: vUEOIBPV8lX64RHDpv6/H8sONOpqPD68K8BFoSdQqq3FmSmJU+RFhVlTG6Ns1jOSiYXBpSmOrDqW6WZYm3oA+w==
-releaseDate: '2026-12-04T16:17:40.933Z'
+  - url: https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.63.0/OpenCode-Infinite.AppImage
+    sha512: J23DFws7kuGFQHeKjrpF1kHlUrnfy2BR6LJXkCCxf0x3KfWtNInQF+nHDX44FBNKZJANMph4lbyBMC9X+E5Spg==
+    size: 342465333
+    blockMapSize: 359241
+path: https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.63.0/OpenCode-Infinite.AppImage
+sha512: J23DFws7kuGFQHeKjrpF1kHlUrnfy2BR6LJXkCCxf0x3KfWtNInQF+nHDX44FBNKZJANMph4lbyBMC9X+E5Spg==
+releaseDate: '2026-12-05T01:14:15.932Z'
