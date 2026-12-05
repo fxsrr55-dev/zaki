@@ -86,9 +86,13 @@ fn api_error(e: reqwest::Error) -> String {
     }
 }
 
-fn read_account() -> Option<Account> {
-    let text = std::fs::read_to_string(account_path()).ok()?;
-    let value: Value = serde_json::from_str(&text).ok()?;
+/// The OS credential store entry (Windows Credential Manager, macOS Keychain, Secret Service).
+fn keystore() -> Option<keyring::Entry> {
+    keyring::Entry::new("opencode-infinite", "urnetwork").ok()
+}
+
+fn parse_account(text: &str) -> Option<Account> {
+    let value: Value = serde_json::from_str(text).ok()?;
     let jwt = value["jwt"].as_str()?.to_string();
     if jwt.is_empty() {
         return None;
@@ -99,11 +103,27 @@ fn read_account() -> Option<Account> {
     })
 }
 
+/// Reads the credential from the OS store. A plain `urnetwork.json` left by an older version is
+/// moved into the store and deleted; it stays only where no store is available.
+fn read_account() -> Option<Account> {
+    if let Some(account) = keystore().and_then(|e| e.get_password().ok()).and_then(|t| parse_account(&t)) {
+        return Some(account);
+    }
+    let account = parse_account(&std::fs::read_to_string(account_path()).ok()?)?;
+    let _ = save_account(&account);
+    Some(account)
+}
+
 fn save_account(account: &Account) -> Result<(), String> {
+    let text = json!({ "jwt": account.jwt, "seedphrase": account.seedphrase }).to_string();
+    if keystore().is_some_and(|e| e.set_password(&text).is_ok()) {
+        let _ = std::fs::remove_file(account_path());
+        return Ok(());
+    }
+    // shortcut: no OS credential store (e.g. Linux without a Secret Service), so the file stays plain; encrypt it if that setup matters.
     if let Some(dir) = account_path().parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("URnetwork data directory: {e}"))?;
     }
-    let text = json!({ "jwt": account.jwt, "seedphrase": account.seedphrase }).to_string();
     std::fs::write(account_path(), text).map_err(|e| format!("URnetwork credential: {e}"))
 }
 
@@ -268,4 +288,17 @@ pub(super) async fn stop_urnetwork() {}
 /// A new proxy is a new residential exit.
 pub(super) async fn rotate_urnetwork() -> Value {
     connect_urnetwork(false).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_account;
+
+    #[test]
+    fn parses_stored_credential() {
+        let a = parse_account(r#"{"jwt":"j","seedphrase":"s"}"#).unwrap();
+        assert_eq!((a.jwt.as_str(), a.seedphrase.as_str()), ("j", "s"));
+        assert!(parse_account(r#"{"jwt":"","seedphrase":"s"}"#).is_none());
+        assert!(parse_account("not json").is_none());
+    }
 }
