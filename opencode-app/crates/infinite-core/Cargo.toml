@@ -10,6 +10,7 @@ base64.workspace = true
 futures = "0.3"
 getrandom = "0.3"
 infinite-tokens = { path = "../infinite-tokens" }
+keyring = { version = "3", features = ["windows-native", "apple-native", "async-secret-service", "tokio", "crypto-rust"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
