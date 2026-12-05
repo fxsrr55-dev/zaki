@@ -1,4 +1,4 @@
-﻿# OpenCode Infinite
+# OpenCode Infinite
 
 OpenCode Infinite keeps an OpenCode chat working when the free-tier allowance runs out. Instead of showing a visible `continue`, it changes the exit IP, checks the new route on a disposable session, and resumes the same conversation.
 
@@ -18,7 +18,7 @@ Both versions talk to the same CLI sidecar and use the same connection modes, so
 
 ## Quick start
 
-| I wantâ€¦ | Useâ€¦ |
+| I want… | Use… |
 |---|---|
 | The small, fast desktop app | **Rune**, run [OpenCode Infinite (Rune) Setup.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.63.0/OpenCode-Infinite-Rune-Setup.exe) |
 | The Electron app with its own installer | **Electron desktop**, run [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.63.0/OpenCode-Infinite.exe) |
@@ -29,11 +29,11 @@ Verify a download against `SHA256SUMS` before running it.
 
 ## Documentation
 
-- [Repo map](docs/repo-map.md) â€” every top-level path, and which version it belongs to.
-- [Rune version](docs/versions/rune.md) â€” install, the bottom bar, settings, troubleshooting.
-- [Electron version](docs/versions/electron.md) â€” the installer, the terminal launchers, platforms.
-- [Build from source](docs/build.md) â€” both versions, from one checkout.
-- [Releases and update feeds](docs/releases.md) â€” why some files live at the repository root.
+- [Repo map](docs/repo-map.md) — every top-level path, and which version it belongs to.
+- [Rune version](docs/versions/rune.md) — install, the bottom bar, settings, troubleshooting.
+- [Electron version](docs/versions/electron.md) — the installer, the terminal launchers, platforms.
+- [Build from source](docs/build.md) — both versions, from one checkout.
+- [Releases and update feeds](docs/releases.md) — why some files live at the repository root.
 
 ## Contents of the release
 
@@ -72,9 +72,9 @@ Nothing is collected and nothing is phoned home. The app talks to the model prov
 
 ## Credits
 
-- **jeko** â€” project author and maintainer.
-- **Richard-NDC** â€” the Rune desktop integration, the shared recovery engine, provider fixes and releases.
-- **S1lent** â€” the Windows terminal launcher.
+- **jeko** — project author and maintainer.
+- **Richard-NDC** — the Rune desktop integration, the shared recovery engine, provider fixes and releases.
+- **S1lent** — the Windows terminal launcher.
 
 Built around [OpenCode](https://github.com/anomalyco/opencode); the native shell is built on `rune`.
 
