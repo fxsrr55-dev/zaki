@@ -1,4 +1,4 @@
-# OpenCode Infinite
+﻿# OpenCode Infinite
 
 OpenCode Infinite keeps an OpenCode chat working when the free-tier allowance runs out. Instead of showing a visible `continue`, it changes the exit IP, checks the new route on a disposable session, and resumes the same conversation.
 
@@ -8,8 +8,8 @@ There are **two desktop versions**. They share the same engine and the same reco
 |---|---|---|
 | Shell | Rust, drawn by `rune` | Chromium + Electron |
 | Install | setup with in-app updates (Windows), one portable executable (Linux) | one-click installer (Windows), AppImage (Linux) |
-| Current | **2.62.7** | **2.2.40** (release v2.62.7) |
-| Package | [OpenCode Infinite (Rune) Setup.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.62.7/OpenCode-Infinite-Rune-Setup.exe) | [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.62.7/OpenCode-Infinite.exe) |
+| Current | **2.63.0** | **2.63.0** (release v2.63.0) |
+| Package | [OpenCode Infinite (Rune) Setup.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.63.0/OpenCode-Infinite-Rune-Setup.exe) | [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.63.0/OpenCode-Infinite.exe) |
 | Unpacked | about 500 MB | about 1.6 GB |
 | Terminal launchers | not shipped with it | [OpenCode Infinite.bat](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/OpenCode%20Infinite.bat?inline=false), [opencode-infinite.sh](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/opencode-infinite.sh?inline=false) |
 | Guide | [docs/versions/rune.md](docs/versions/rune.md) | [docs/versions/electron.md](docs/versions/electron.md) |
@@ -18,10 +18,10 @@ Both versions talk to the same CLI sidecar and use the same connection modes, so
 
 ## Quick start
 
-| I want… | Use… |
+| I wantâ€¦ | Useâ€¦ |
 |---|---|
-| The small, fast desktop app | **Rune**, run [OpenCode Infinite (Rune) Setup.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.62.7/OpenCode-Infinite-Rune-Setup.exe) |
-| The Electron app with its own installer | **Electron desktop**, run [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.62.7/OpenCode-Infinite.exe) |
+| The small, fast desktop app | **Rune**, run [OpenCode Infinite (Rune) Setup.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.63.0/OpenCode-Infinite-Rune-Setup.exe) |
+| The Electron app with its own installer | **Electron desktop**, run [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.63.0/OpenCode-Infinite.exe) |
 | A single file that runs in a terminal | [OpenCode Infinite.bat](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/OpenCode%20Infinite.bat?inline=false) on Windows or [opencode-infinite.sh](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/opencode-infinite.sh?inline=false) on Linux |
 | To continue a chat after a free-tier limit | either desktop with **Auto** enabled |
 
@@ -29,11 +29,11 @@ Verify a download against `SHA256SUMS` before running it.
 
 ## Documentation
 
-- [Repo map](docs/repo-map.md) — every top-level path, and which version it belongs to.
-- [Rune version](docs/versions/rune.md) — install, the bottom bar, settings, troubleshooting.
-- [Electron version](docs/versions/electron.md) — the installer, the terminal launchers, platforms.
-- [Build from source](docs/build.md) — both versions, from one checkout.
-- [Releases and update feeds](docs/releases.md) — why some files live at the repository root.
+- [Repo map](docs/repo-map.md) â€” every top-level path, and which version it belongs to.
+- [Rune version](docs/versions/rune.md) â€” install, the bottom bar, settings, troubleshooting.
+- [Electron version](docs/versions/electron.md) â€” the installer, the terminal launchers, platforms.
+- [Build from source](docs/build.md) â€” both versions, from one checkout.
+- [Releases and update feeds](docs/releases.md) â€” why some files live at the repository root.
 
 ## Contents of the release
 
@@ -41,10 +41,10 @@ Each app is one file: click its name to download it, then run it. GitLab stores 
 
 | System | File | Version |
 |---|---|---|
-| Windows 10/11 x64 (installer, updates itself) | [**OpenCode Infinite (Rune) Setup.exe**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.62.7/OpenCode-Infinite-Rune-Setup.exe) | Rune **2.62.7** |
-| Linux x64 | [**OpenCode Infinite (Rune)**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.62.7/OpenCode-Infinite-Rune) | Rune **2.62.7** |
-| Windows 10/11 x64 | [**OpenCode Infinite.exe**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.62.7/OpenCode-Infinite.exe) | Electron **2.2.40** |
-| Linux x64 | [**OpenCode Infinite.AppImage**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.62.7/OpenCode-Infinite.AppImage) | Electron **2.2.40** |
+| Windows 10/11 x64 (installer, updates itself) | [**OpenCode Infinite (Rune) Setup.exe**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.63.0/OpenCode-Infinite-Rune-Setup.exe) | Rune **2.63.0** |
+| Linux x64 | [**OpenCode Infinite (Rune)**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.63.0/OpenCode-Infinite-Rune) | Rune **2.63.0** |
+| Windows 10/11 x64 | [**OpenCode Infinite.exe**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.63.0/OpenCode-Infinite.exe) | Electron **2.63.0** |
+| Linux x64 | [**OpenCode Infinite.AppImage**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.63.0/OpenCode-Infinite.AppImage) | Electron **2.63.0** |
 | Windows (terminal) | [**OpenCode Infinite.bat**](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/OpenCode%20Infinite.bat?inline=false) | launcher |
 | Linux (terminal) | [**opencode-infinite.sh**](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/opencode-infinite.sh?inline=false) | launcher |
 | macOS 13+ Apple Silicon | [`opencode-desktop-mac-arm64.app.tar`](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.60.31/opencode-desktop-mac-arm64.app.tar) | Electron **2.2.32** (previous release) |
@@ -72,9 +72,9 @@ Nothing is collected and nothing is phoned home. The app talks to the model prov
 
 ## Credits
 
-- **jeko** — project author and maintainer.
-- **Richard-NDC** — the Rune desktop integration, the shared recovery engine, provider fixes and releases.
-- **S1lent** — the Windows terminal launcher.
+- **jeko** â€” project author and maintainer.
+- **Richard-NDC** â€” the Rune desktop integration, the shared recovery engine, provider fixes and releases.
+- **S1lent** â€” the Windows terminal launcher.
 
 Built around [OpenCode](https://github.com/anomalyco/opencode); the native shell is built on `rune`.
 
