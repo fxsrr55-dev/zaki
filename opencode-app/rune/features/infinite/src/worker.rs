@@ -287,6 +287,8 @@ pub enum WorkerMsg {
         ok: bool,
         message: String,
         ip: String,
+        /// The engine's mode now: Auto at startup can pick a route after the view booted.
+        mode: String,
     },
     OptionsSaved {
         auto_rotate: bool,
@@ -849,6 +851,7 @@ pub fn spawn_stop_lock(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                 ok: checked["ok"].as_bool().unwrap_or(true),
                 message: "Stopped pending connection change".into(),
                 ip: checked["ip"].as_str().unwrap_or("").to_string(),
+                mode: current_mode(),
             },
         );
     });
@@ -864,6 +867,7 @@ pub fn spawn_check_ip(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                     ok: v["ok"].as_bool().unwrap_or(false),
                     message: v["message"].as_str().unwrap_or("").to_string(),
                     ip: v["ip"].as_str().unwrap_or("").to_string(),
+                    mode: current_mode(),
                 },
             ),
             Err(e) => send_wake(
@@ -873,6 +877,7 @@ pub fn spawn_check_ip(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                     ok: false,
                     message: e,
                     ip: String::new(),
+                    mode: current_mode(),
                 },
             ),
         }
