@@ -1,9 +1,12 @@
-# Runs the Rust tests and the TypeScript typecheck for opencode-app on merge requests
-# and on main. A branch push that already has an MR open does not get a second pipeline.
+# Runs the Rust tests and the TypeScript typecheck for opencode-app on merge requests only, and only when
+# the MR touches the app or this file. No second run on main after the merge: the Free plan has 400
+# compute minutes a month and the MR pipeline already tested the change.
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
-    - if: $CI_COMMIT_BRANCH == "main"
+      changes:
+        - opencode-app/**/*
+        - .gitlab-ci.yml
     - when: never
 
 stages:
@@ -13,14 +16,17 @@ stages:
   stage: test
   image: rust:1.100-bookworm
   variables:
+    # GitLab only caches paths inside the project dir; the image's /usr/local/cargo was never saved.
+    CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
     CARGO_TARGET_DIR: $CI_PROJECT_DIR/target
     CARGO_TERM_COLOR: always
   cache:
-    key: cargo-$CI_COMMIT_REF_SLUG
+    # One cache for every branch: a new MR branch starts warm instead of rebuilding from scratch.
+    key: cargo
     paths:
-      - $CARGO_HOME/registry/index
-      - $CARGO_HOME/registry/cache
-      - $CARGO_HOME/git/db
+      - .cargo-home/registry/index
+      - .cargo-home/registry/cache
+      - .cargo-home/git/db
       - target
   before_script:
     - cd opencode-app
@@ -31,7 +37,7 @@ typecheck:
   stage: test
   image: oven/bun:1.4.4
   cache:
-    key: bun-$CI_COMMIT_REF_SLUG
+    key: bun
     paths:
       - opencode-app/node_modules
   before_script:
