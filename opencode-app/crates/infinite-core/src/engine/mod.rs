@@ -1284,9 +1284,28 @@ pub async fn switch_mode(next: String) -> Result<Value, String> {
         honour_cut(ticket, &mode).await;
         return Ok(superseded());
     }
+    // A pick by hand is a status line too: the Connection panel and Copy diagnostics showed the last
+    // Auto line ("WARP active") long after the person had moved to another route.
+    note_result(&mode, &value);
     value["mode"] = Value::String(mode);
     value["ms"] = serde_json::json!(started.elapsed().as_millis() as u64);
     Ok(value)
+}
+
+/// Records a switch or Change IP result as the latest status line.
+fn note_result(mode: &str, value: &Value) {
+    let _ = auto_status(note_text(mode, value), Some(true), None);
+}
+
+fn note_text(mode: &str, value: &Value) -> String {
+    let label = probe::mode_label(mode);
+    match value["message"].as_str().filter(|m| !m.is_empty()) {
+        // Most messages already start with the route's name ("Lantern connected").
+        Some(m) if m.starts_with(label) => m.to_string(),
+        Some(m) => format!("{label}: {m}"),
+        None if value["ok"].as_bool() == Some(true) => format!("{label} active"),
+        None => format!("{label} failed"),
+    }
 }
 
 /// Port of `leaveMode` (`infinite.ts:1174`).
@@ -1495,6 +1514,7 @@ async fn probe_state(command: Vec<String>) -> String {
 pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String> {
     let start = switch_ticket();
     let before = load_saved().mode;
+    let old_ip = st().lock().ok().and_then(|g| g.known.get(&before).cloned());
     let direct = before.is_empty() || before == "NONE";
     // Direct has no exit address of its own to change. Auto looks for a route again; a Direct the
     // person picked stays Direct and says so.
@@ -1593,7 +1613,10 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     net["checked"] = Value::Bool(true);
     net["tries"] = Value::from(tries as u64);
     let label = net["message"].as_str().unwrap_or_default().to_string();
+    // Lantern often hands back the same exit: "new address" would be a lie the person can check.
+    let same_ip = old_ip.is_some() && net["ip"].as_str() == old_ip.as_deref();
     net["message"] = Value::String(match state.as_str() {
+        "ok" if same_ip => format!("{label} — the route kept the same address, and it answers."),
         "ok" if tries == 1 => format!("{label} — the new address answers."),
         "ok" => format!("{label} — works after {tries} addresses."),
         "limit" => format!(
@@ -1698,6 +1721,8 @@ pub async fn new_ip() -> Result<Value, String> {
     {
         out["ip"] = Value::String(ip.to_string());
     }
+    let mode = out["mode"].as_str().map(ToOwned::to_owned).unwrap_or_else(|| load_saved().mode);
+    note_result(&mode, &out);
     Ok(out)
 }
 
@@ -2039,6 +2064,17 @@ mod tests {
         }
         assert!(text.contains("diag-note-05"));
         assert!(text.contains("WARP log:") && text.contains("Tor log:"));
+    }
+
+    #[test]
+    fn a_pick_by_hand_becomes_a_status_line() {
+        use serde_json::json;
+        let label = super::probe::mode_label("LANTERN");
+        assert_eq!(super::note_text("LANTERN", &json!({ "ok": true, "message": "up" })), format!("{label}: up"));
+        let own = format!("{label} connected");
+        assert_eq!(super::note_text("LANTERN", &json!({ "ok": true, "message": own })), own);
+        assert_eq!(super::note_text("LANTERN", &json!({ "ok": true })), format!("{label} active"));
+        assert_eq!(super::note_text("LANTERN", &json!({ "ok": false })), format!("{label} failed"));
     }
 
     #[test]
