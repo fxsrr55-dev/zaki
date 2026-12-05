@@ -406,19 +406,22 @@ async fn trigger_rotate_async(
     // an address that still says "limit" is spent, so the next one is tried before the wait ends.
     let res = rotate_until_answer(budget).await;
     let _ = unlock_epoch(epoch);
-    let waiting = pending_take_all();
-    if let Ok(r) = res {
-        let msg = r["message"].as_str().unwrap_or("").to_string();
-        on_update(msg.clone(), r["ip"].as_str().map(ToOwned::to_owned));
-        let mode = get_mode().ok().and_then(|v| v.as_str().map(ToOwned::to_owned)).unwrap_or_default();
-        if mode != "WARP" && mode != "PROXY" {
-            restart_sidecar();
-        }
-        if let Some((url, pass)) = sidecar_url() {
-            let _ = set_sidecar(Some(url), pass);
-        }
-        for sid in waiting {
-            let _ = resume_session(sid).await;
-        }
+    let Ok(r) = res else { return };
+    let msg = r["message"].as_str().unwrap_or("").to_string();
+    on_update(msg.clone(), r["ip"].as_str().map(ToOwned::to_owned));
+    // A rotation that found no working address is not a reason to wake the chats: they would each
+    // drain on the same spent IP and fail with the free limit. Keep them pending for the next try.
+    if r["ok"].as_bool() != Some(true) {
+        return;
+    }
+    let mode = get_mode().ok().and_then(|v| v.as_str().map(ToOwned::to_owned)).unwrap_or_default();
+    if mode != "WARP" && mode != "PROXY" {
+        restart_sidecar();
+    }
+    if let Some((url, pass)) = sidecar_url() {
+        let _ = set_sidecar(Some(url), pass);
+    }
+    for sid in pending_take_all() {
+        let _ = resume_session(sid).await;
     }
 }
