@@ -323,13 +323,17 @@ pub(super) async fn rotate_lantern() -> Value {
         .ok()
         .and_then(|g| g.last_vpn.get("LANTERN").cloned())
         .unwrap_or_default();
+    // The official app keeps its own exit: a reconnect hands back the same address. Saying so lets
+    // Auto move on to the next route instead of spending every attempt here.
+    if app_connected() {
+        return json!({ "ok": false, "message": "The Lantern app picks its own exit: change the location in the app to get a new IP." });
+    }
     // A running engine answers the already-active shortcut with its old address, so rotation has to
     // put it down before asking for another server.
     stop_lantern().await;
     let exe = core_exe();
     let filter = load_saved().country;
-    // The official app picks its own server, so rotation through it is a plain reconnect.
-    let server = if exe.exists() && !app_connected() {
+    let server = if exe.exists() {
         let want = filter.trim().to_ascii_uppercase();
         let listed = {
             let exe = exe.clone();
