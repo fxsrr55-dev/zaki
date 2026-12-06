@@ -218,8 +218,12 @@ pub(super) fn spawn_proxy_gate(listen: u16) {
         }
     }
     std::thread::spawn(move || {
-        let Ok(listener) = TcpListener::bind(("127.0.0.1", listen)) else {
-            return;
+        // Rune and the Electron app share this port: when the other app holds it, take it over once it is freed.
+        let listener = loop {
+            match TcpListener::bind(("127.0.0.1", listen)) {
+                Ok(l) => break l,
+                Err(_) => std::thread::sleep(Duration::from_secs(2)),
+            }
         };
         for stream in listener.incoming().flatten() {
             std::thread::spawn(move || handle_gate_client(stream));
@@ -661,7 +665,21 @@ pub(super) fn ensure_proxy_gate_for_mode(mode: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{direct_target, own_proxy, parse_ipify, socks_addr};
+    use super::{direct_target, own_proxy, parse_ipify, socks_addr, spawn_proxy_gate};
+
+    #[test]
+    fn gate_takes_over_its_port_once_the_other_app_frees_it() {
+        let held = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        spawn_proxy_gate(port);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(held);
+        let up = (0..40).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
+        });
+        assert!(up, "gate never bound port {port} after it was freed");
+    }
 
     #[test]
     fn none_keeps_the_users_own_proxy() {
