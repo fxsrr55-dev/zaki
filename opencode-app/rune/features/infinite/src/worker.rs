@@ -423,9 +423,9 @@ async fn collect_diagnostics(opts: &Value) -> Vec<RouteDiagnostic> {
             id: "PSIPHON".into(),
             label: "Psiphon".into(),
             detail: if psiphon_ok {
-                "Psiphon tunnel core detected.".into()
+                "Psiphon app running, or its core found.".into()
             } else {
-                "Psiphon tunnel core not found beside the app.".into()
+                "Start the Psiphon app, or put psiphon-tunnel-core.exe in %LOCALAPPDATA%\\Programs\\Psiphon3.".into()
             },
             ready: psiphon_ok,
             advanced: false,
@@ -434,9 +434,9 @@ async fn collect_diagnostics(opts: &Value) -> Vec<RouteDiagnostic> {
             id: "LANTERN".into(),
             label: "Lantern".into(),
             detail: if lantern_ok {
-                "Lantern engine detected.".into()
+                "Lantern app installed, or its engine found.".into()
             } else {
-                "Lantern engine not found beside the app.".into()
+                "Install the Lantern app, or put lantern-radiance.exe in %LOCALAPPDATA%\\Programs\\Lantern.".into()
             },
             ready: lantern_ok,
             advanced: false,

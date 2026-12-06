@@ -54,11 +54,11 @@ export async function diagnose(infinite: Infinite): Promise<Row[]> {
     warpRow,
     { id: "TOR", label: LABELS.TOR, state: "ready", detail: "Included in the app. Slower, a good fallback.", advanced: false },
     psiphon.installed
-      ? { id: "PSIPHON", label: LABELS.PSIPHON, state: "ready", detail: "Included in the app. Changes exit country on rotation.", advanced: false }
-      : { id: "PSIPHON", label: LABELS.PSIPHON, state: "install", detail: "Psiphon tunnel core not found beside the app.", advanced: false },
+      ? { id: "PSIPHON", label: LABELS.PSIPHON, state: "ready", detail: "Psiphon app running, or its core found. Changes exit country on rotation.", advanced: false }
+      : { id: "PSIPHON", label: LABELS.PSIPHON, state: "install", detail: "Start the Psiphon app, or put psiphon-tunnel-core.exe in %LOCALAPPDATA%\\Programs\\Psiphon3.", advanced: false },
     lantern.installed
-      ? { id: "LANTERN", label: LABELS.LANTERN, state: "ready", detail: "Included in the app. Changes server on rotation.", advanced: false }
-      : { id: "LANTERN", label: LABELS.LANTERN, state: "install", detail: "Lantern engine not found beside the app.", advanced: false },
+      ? { id: "LANTERN", label: LABELS.LANTERN, state: "ready", detail: "Lantern app installed, or its engine found. Changes server on rotation.", advanced: false }
+      : { id: "LANTERN", label: LABELS.LANTERN, state: "install", detail: "Install the Lantern app, or put lantern-radiance.exe in %LOCALAPPDATA%\\Programs\\Lantern.", advanced: false },
     { id: "URNETWORK", label: LABELS.URNETWORK, state: "ready", detail: "Free account, created on first use. Residential exit addresses.", advanced: false },
     { id: "NONE", label: LABELS.NONE, state: "ready", detail: "Your own connection, no proxy.", advanced: false },
     options.custom
