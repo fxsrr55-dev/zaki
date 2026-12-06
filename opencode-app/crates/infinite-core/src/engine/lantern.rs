@@ -17,13 +17,46 @@ use serde_json::{Value, json};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const SERVERS_MARKER: &str = "RADIANCE_SERVERS_JSON ";
 
-/// Whether the engine binary is where the app looks for it. Used by the route list.
+/// The official Lantern app's service keeps a mixed HTTP/SOCKS proxy here while its VPN is on and
+/// closes it when the VPN is off (14985 next to it goes out direct).
+/// shortcut: fixed port seen in Lantern 11.0.0; read it from the app's config if a release moves it.
+const APP_HTTP: u16 = 14986;
+const APP_SERVICE: &str = r"C:\Program Files\Lantern\LanternSvc.exe";
+
+/// Whether the mode is using the official app's proxy instead of the engine's own core.
+static USING_APP: AtomicBool = AtomicBool::new(false);
+
+/// Where the LANTERN mode's HTTP proxy answers: the official app's when the mode is using it.
+pub(super) fn http_port() -> u16 {
+    if USING_APP.load(Ordering::Relaxed) {
+        APP_HTTP
+    } else {
+        LANTERN_HTTP
+    }
+}
+
+fn app_installed() -> bool {
+    cfg!(target_os = "windows") && Path::new(APP_SERVICE).exists()
+}
+
+fn app_connected() -> bool {
+    app_installed()
+        && std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], APP_HTTP)),
+            Duration::from_millis(150),
+        )
+        .is_ok()
+}
+
+/// Whether the engine binary is where the app looks for it, or the official app is installed. Used
+/// by the route list.
 pub fn installed() -> bool {
-    core_exe().exists()
+    core_exe().exists() || app_installed()
 }
 
 fn core_exe() -> PathBuf {
@@ -102,14 +135,14 @@ fn child_running(child: &mut std::process::Child) -> bool {
 
 fn listening() -> bool {
     std::net::TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], LANTERN_HTTP)),
+        &std::net::SocketAddr::from(([127, 0, 0, 1], http_port())),
         Duration::from_millis(150),
     )
     .is_ok()
 }
 
 async fn exit_ip() -> Option<String> {
-    let proxy = format!("http://127.0.0.1:{LANTERN_HTTP}");
+    let proxy = format!("http://127.0.0.1:{}", http_port());
     super::net::exit_ip(Some(&proxy), "10", 15_000).await
 }
 
@@ -190,6 +223,15 @@ fn pick_server(exe: &Path, filter: &str, previous: &str) -> String {
 /// network for its best server.
 pub(super) async fn start_lantern(filter: &str) -> Value {
     let filter = filter.trim().to_ascii_uppercase();
+    // The person's own connected app comes first. It picks its own server, so `filter` does not apply.
+    if app_connected() {
+        USING_APP.store(true, Ordering::Relaxed);
+        if let Some(ip) = exit_ip().await {
+            stop_lantern().await;
+            return json!({ "ok": true, "ip": ip, "message": "Using the Lantern app" });
+        }
+    }
+    USING_APP.store(false, Ordering::Relaxed);
     if listening()
         && let Some(ip) = exit_ip().await
     {
@@ -198,6 +240,9 @@ pub(super) async fn start_lantern(filter: &str) -> Value {
     stop_lantern().await;
 
     let exe = core_exe();
+    if !exe.exists() && app_installed() {
+        return json!({ "ok": false, "message": "The Lantern app is not connected: turn it on in Lantern." });
+    }
     if !exe.exists() {
         return json!({
             "ok": false,
@@ -283,7 +328,8 @@ pub(super) async fn rotate_lantern() -> Value {
     stop_lantern().await;
     let exe = core_exe();
     let filter = load_saved().country;
-    let server = if exe.exists() {
+    // The official app picks its own server, so rotation through it is a plain reconnect.
+    let server = if exe.exists() && !app_connected() {
         let want = filter.trim().to_ascii_uppercase();
         let listed = {
             let exe = exe.clone();
@@ -326,6 +372,7 @@ pub(super) async fn rotate_lantern() -> Value {
 /// Same as `start_lantern` but pins an exact tag, used by rotation.
 async fn start_lantern_tagged(filter: &str, server: &str) -> Value {
     let filter = filter.trim().to_ascii_uppercase();
+    USING_APP.store(false, Ordering::Relaxed);
     let exe = core_exe();
     if !exe.exists() {
         return json!({

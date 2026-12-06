@@ -12,14 +12,57 @@
 //! remote server list URLs and signature keys). They identify the client to the Psiphon network; they
 //! are not credentials.
 
-use super::net::{on_path, parse_trace_field, run_clean_async};
+use super::net::{on_path, parse_trace_field, run_clean, run_clean_async};
 use super::{PSIPHON_HTTP, TRACE, kill_lingering, load_saved, st, user_data_dir};
 use serde_json::{Value, json};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
+
+/// The official Psiphon app's HTTP proxy port while the mode uses it; 0 means the engine's own core.
+static APP_PORT: AtomicU16 = AtomicU16::new(0);
+
+/// Where the PSIPHON mode's HTTP proxy answers: the official app's when the mode is using it.
+pub(super) fn http_port() -> u16 {
+    match APP_PORT.load(Ordering::Relaxed) {
+        0 => PSIPHON_HTTP,
+        port => port,
+    }
+}
+
+/// The official Windows app picks fresh proxy ports on every run and writes them to
+/// `HKCU\Software\Psiphon3\PsiphonProxyInfo` while it runs (also with "don't set system proxy"); it
+/// empties the value on quit. Its own core runs from %TEMP%, so the engine only borrows the port.
+fn app_port() -> Option<u16> {
+    if !cfg!(target_os = "windows") {
+        return None;
+    }
+    let (ok, out) = run_clean(
+        "reg",
+        &["query", r"HKCU\Software\Psiphon3", "/v", "PsiphonProxyInfo"],
+        3_000,
+    );
+    let port = parse_app_port(&out).filter(|_| ok)?;
+    std::net::TcpStream::connect_timeout(
+        &std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        Duration::from_millis(150),
+    )
+    .is_ok()
+    .then_some(port)
+}
+
+fn parse_app_port(text: &str) -> Option<u16> {
+    const KEY: &str = "http=127.0.0.1:";
+    let rest = &text[text.find(KEY)? + KEY.len()..];
+    rest.split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+        .filter(|port| *port != 0)
+}
 
 const CLIENT_VERSION: &str = "45";
 const PROPAGATION_CHANNEL_ID: &str = "92AACC5BABE0944C";
@@ -92,7 +135,7 @@ fn url_entries(list: &[(&str, i64, bool)]) -> Value {
 
 /// Whether the core binary is where the engine looks for it. Used by the route list.
 pub fn installed() -> bool {
-    core_exe().exists()
+    core_exe().exists() || app_port().is_some()
 }
 
 fn core_exe() -> PathBuf {
@@ -197,14 +240,14 @@ fn child_running(child: &mut std::process::Child) -> bool {
 
 fn listening() -> bool {
     std::net::TcpStream::connect_timeout(
-        &std::net::SocketAddr::from(([127, 0, 0, 1], PSIPHON_HTTP)),
+        &std::net::SocketAddr::from(([127, 0, 0, 1], http_port())),
         Duration::from_millis(150),
     )
     .is_ok()
 }
 
 async fn exit_ip() -> Option<String> {
-    let proxy = format!("http://127.0.0.1:{PSIPHON_HTTP}");
+    let proxy = format!("http://127.0.0.1:{}", http_port());
     super::net::exit_ip(Some(&proxy), "10", 15_000).await
 }
 
@@ -212,6 +255,15 @@ async fn exit_ip() -> Option<String> {
 /// network for its best server.
 pub(super) async fn start_psiphon(region: &str) -> Value {
     let region = region.trim().to_ascii_uppercase();
+    // The person's own running app comes first. It picks its own region, so `region` does not apply.
+    if let Some(port) = tokio::task::spawn_blocking(app_port).await.ok().flatten() {
+        APP_PORT.store(port, Ordering::Relaxed);
+        if let Some(ip) = exit_ip().await {
+            stop_psiphon().await;
+            return json!({ "ok": true, "ip": ip, "message": "Using the Psiphon app" });
+        }
+    }
+    APP_PORT.store(0, Ordering::Relaxed);
     if listening()
         && let Some(ip) = exit_ip().await
     {
@@ -334,4 +386,17 @@ pub(super) async fn rotate_psiphon() -> Value {
         }
     }
     res
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_app_port;
+
+    #[test]
+    fn app_port_from_registry() {
+        let running = r#"    PsiphonProxyInfo    REG_SZ    {"proxies":[{"bypass":"<local>","flags":2,"name":"","proxy":"http=127.0.0.1:49748;https=127.0.0.1:49748;socks=127.0.0.1:49747"}]}"#;
+        assert_eq!(parse_app_port(running), Some(49748));
+        assert_eq!(parse_app_port(r#"    PsiphonProxyInfo    REG_SZ    {"proxies":[]}"#), None);
+        assert_eq!(parse_app_port("http=127.0.0.1:0;"), None);
+    }
 }
