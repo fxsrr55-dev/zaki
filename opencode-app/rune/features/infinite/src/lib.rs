@@ -497,8 +497,9 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                     do_restart = true;
                 }
             }
-            worker::WorkerMsg::IpChecked { ok, message, ip } => {
+            worker::WorkerMsg::IpChecked { ok, message, ip, mode } => {
                 st.busy = false;
+                st.mode = mode;
                 st.status_ok = Some(ok);
                 if !message.is_empty() {
                     st.status_message = message;
