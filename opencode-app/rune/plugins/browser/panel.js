@@ -21,15 +21,16 @@ const RECENT = 5;
 const TEXT = Object.freeze({ size: 13, weight: "regular", lineHeight: 16, tracking: -0.04, noWrap: true });
 
 function text(content, color, extra) {
-    const props = { ...TEXT, color };
-    if (extra != null) {
-        for (const [k, v] of Object.entries(extra)) {
-            if (v !== undefined && v !== null) {
-                props[k] = v;
-            }
+    if (extra == null) {
+        return ui.text(content, TEXT, { color });
+    }
+    const props = { color };
+    for (const [k, v] of Object.entries(extra)) {
+        if (v !== undefined && v !== null) {
+            props[k] = v;
         }
     }
-    return ui.text(content, props);
+    return ui.text(content, TEXT, props);
 }
 
 // Desktop's `IconButton variant="ghost-muted" size="large"`: 28 square, 16 pt icon.
@@ -45,9 +46,9 @@ function large(view, key, icon, tip, enabled, press, extra) {
         disabled: !enabled,
     };
     if (enabled) {
-        props.onPress = view.Handler((ev) => {
+        props.onPress = (ev) => {
             press(ev);
-        });
+        };
     }
     if (extra != null) {
         for (const [k, v] of Object.entries(extra)) {
@@ -109,9 +110,9 @@ function siteButton(view, iconName, tip, expanded, press) {
         hover: "surface-hover",
         press: "surface-press",
         hoverTransition: "instant",
-        onPress: view.Handler(() => {
+        onPress: () => {
             press();
-        }),
+        },
     };
     if (expanded) {
         props.fill = "surface-press";
@@ -166,8 +167,14 @@ function display(url, availWidth) {
     if (scheme !== "") {
         items.push(text(scheme, "text-faint"));
     }
-    items.push(text(host, "text-chrome", { shrink: true, minW: 0, truncate: rest === "" }));
-    if (rest !== "") {
+    // Keep `host` non-shrinking while `rest` is shown so Taffy truncates the path first instead of
+    // shrinking `host`'s box under unclipped glyphs (`truncate: false`). Fall back to truncating
+    // `host` directly when the bar is narrower than `scheme + host`.
+    const hostOverflows = rest !== "" && availWidth > 0 && scheme.length * 7.0 + host.length * 7.2 >= availWidth;
+    if (rest === "" || hostOverflows) {
+        items.push(text(host, "text-chrome", { truncate: true, shrink: true, minW: 0 }));
+    } else {
+        items.push(text(host, "text-chrome", { noWrap: true }));
         items.push(text(rest, "text-faint", { truncate: true, shrink: true, minW: 0 }));
     }
     return ui.row({ key: "browser-address-url", dir: "ltr", grow: 1, shrink: true, minW: 0, align: "center" }, items);
@@ -251,9 +258,9 @@ function field(env, view, tab, bar, zoom, fieldWidth) {
             fill: "surface-2",
             align: "center",
             hoverGroup: true,
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.act("zoom", tab, "reset");
-            }),
+            },
         }, [ui.text(env.I18n.T("zoom.percent", { percent: Math.floor(zoom * 100 + 0.5) }), {
             size: 11,
             weight: "medium",
@@ -285,9 +292,9 @@ function field(env, view, tab, bar, zoom, fieldWidth) {
         hoverTransition: "instant",
         // A press on the edited field's own box (its padding, its icon) keeps the keyboard in the input
         // (`panel.tsx:1000-1006`); at rest a press starts the edit.
-        onPress: view.Handler(() => {
+        onPress: () => {
             env.act(bar.editing ? "focus" : "edit", tab);
-        }),
+        },
     };
     if (bar.editing) {
         rowProps.border = "border-focus";
@@ -321,9 +328,9 @@ function bar(env, view, tab, state, width) {
             hover: "surface-hover",
             press: "surface-press",
             hoverTransition: "instant",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 tab.Stop();
-            }),
+            },
         }, [ui.loader({ size: 16 })]);
     } else {
         reload = large(view, "browser-reload", "outline-rotate-clockwise", env.I18n.T("action.reload"), page !== "", (ev) => {
@@ -457,9 +464,9 @@ panel.row = function (view, key, visit, query, width, suggestion, selected, open
         align: "center",
         hover: "surface-hover",
         hoverTransition: "instant",
-        onPress: view.Handler(() => {
+        onPress: () => {
             open();
-        }),
+        },
     };
     if (selected) {
         rowProps.fill = "surface-press";
@@ -550,9 +557,9 @@ function omniboxRow(env, view, tab, n, row, query, width, selected) {
             align: "center",
             hover: "surface-hover",
             hoverTransition: "instant",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.act("go", tab, row.url);
-            }),
+            },
         };
         if (selected) {
             rowProps.fill = "surface-press";
@@ -580,9 +587,9 @@ function omniboxRow(env, view, tab, n, row, query, width, selected) {
             align: "center",
             hover: "surface-hover",
             hoverTransition: "instant",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.act("go", tab, row.url);
-            }),
+            },
         };
         if (selected) {
             rowProps.fill = "surface-press";
@@ -624,9 +631,9 @@ function omniboxRow(env, view, tab, n, row, query, width, selected) {
         align: "center",
         hover: "surface-hover",
         hoverTransition: "instant",
-        onPress: view.Handler(() => {
+        onPress: () => {
             env.act("go", tab, row.url);
-        }),
+        },
     };
     if (selected) {
         rowProps.fill = "surface-press";
@@ -646,9 +653,9 @@ function omniboxRow(env, view, tab, n, row, query, width, selected) {
             size: "small",
             label: env.I18n.T("common.delete"),
             help: env.I18n.T("common.delete"),
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.act("forget", tab, row.url);
-            }),
+            },
         }),
     ]);
 }
@@ -921,13 +928,13 @@ panel.newTabBar = function (env, view, width, onEdit, onFocus, onGo, onForget) {
         align: "center",
         fill: "surface-1",
         hoverTransition: "instant",
-        onPress: view.Handler(() => {
+        onPress: () => {
             if (barState.editing) {
                 onFocus();
             } else {
                 onEdit();
             }
-        }),
+        },
     };
     if (barState.editing) {
         addrProps.border = "border-focus";
