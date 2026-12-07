@@ -171,6 +171,8 @@ pub struct TimelineNavSlot {
     pub state: TimelineNavState,
     /// Last anchor hash seen by render-only `Dep::TimelineActive` readers.
     pub last_render_anchor: Cell<u64>,
+    /// Cached `has_render_reader` keyed on `(READER_CACHE_GEN, contrib::epoch())`.
+    pub cached_reader: Cell<Option<(u64, u64, bool)>>,
 }
 
 /// Kernel-registered slot owning plugin timeline scroll paging and pulse highlight state.
@@ -193,20 +195,21 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             cx::read(Dep::TimelineTurns(sid.to_owned()));
             Ok(collect_turns(app, sid))
         })?;
-        let out = ctx.new_array(turns.len());
-        for turn in turns {
-            let row = record(ctx, 7, |r| {
-                r.str("id", &turn.id);
-                r.str("messageId", &turn.message_id);
-                r.str("role", turn.role.as_str());
-                r.str("text", &turn.text);
-                r.num("timestamp", turn.timestamp);
-                r.int("steps", turn.steps);
-                r.bool("completed", turn.completed);
-            });
-            ctx.array_push(out, row);
-        }
-        Ok(out)
+        let rows: Vec<Val> = turns
+            .into_iter()
+            .map(|turn| {
+                record(ctx, 7, |r| {
+                    r.str("id", &turn.id);
+                    r.str("messageId", &turn.message_id);
+                    r.str("role", turn.role.as_str());
+                    r.str("text", &turn.text);
+                    r.num("timestamp", turn.timestamp);
+                    r.int("steps", turn.steps);
+                    r.bool("completed", turn.completed);
+                })
+            })
+            .collect();
+        Ok(ctx.new_array_from(&rows))
     });
     method(ctx, obj, "ActiveMessage", |ctx, _| {
         cx::read(Dep::Routed);
@@ -348,7 +351,7 @@ pub fn turns_version_for(app: &App, sid: &str) -> u64 {
     let mut h = std::hash::DefaultHasher::new();
     sid.hash(&mut h);
     if !sid.is_empty() {
-        app.family_transcript_version(sid).hash(&mut h);
+        (rune::Tracked::id(&app.transcripts), app.own_transcript_version(sid)).hash(&mut h);
         app.session(sid).and_then(|i| i.revert.as_deref()).hash(&mut h);
         app.busy(sid).hash(&mut h);
     }
@@ -449,7 +452,8 @@ fn row_message_id(
                 message_id_at(t, *message)
             }
             RowContent::Turn { start, end, .. } | RowContent::ToolImages { start, end, .. } => {
-                t.messages.get(*start..*end).and_then(|slice| {
+                let (end, _) = rows.turn_bounds(*start, *end, false);
+                t.messages.get(*start..end).and_then(|slice| {
                     slice.iter().find_map(|m| match m {
                         Message::Assistant(a) => Some(a.id.clone()),
                         _ => None,
@@ -497,7 +501,8 @@ fn find_row_for_message(app: &App, sid: &str, message_id: &str) -> Option<(Strin
                 }
             }
             RowContent::Turn { start, end, .. } => {
-                if t.messages.get(*start..*end).is_some_and(|s| {
+                let (end, _) = rows.turn_bounds(*start, *end, false);
+                if t.messages.get(*start..end).is_some_and(|s| {
                     s.iter().any(|m| matches!(m, Message::Assistant(a) if a.id == message_id))
                 }) {
                     return Some((r.key.clone(), false));
@@ -627,11 +632,38 @@ pub fn highlighted_row<'a>(app: &'a App, session: &str) -> Option<&'a str> {
     }
 }
 
-/// Whether any running plugin surface currently depends on `Dep::TimelineActive`.
+thread_local! {
+    /// Monotonic counter bumped when the visible anchor moves while a running plugin surface
+    /// depends on `Dep::TimelineActive`. Keeps anchor scrolling off global `plugin_host::epoch()`.
+    static ACTIVE_VERSION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Bumped whenever any plugin's `reads`, `titlebar_answers`, or `pill_answers` mutates.
+    static READER_CACHE_GEN: std::cell::Cell<u64> = const { std::cell::Cell::new(1) };
+}
+
+/// Invalidates cached `has_render_reader` answers after `reads` / pill / titlebar cache mutations.
+pub(crate) fn invalidate_reader_cache() {
+    READER_CACHE_GEN.set(READER_CACHE_GEN.get().wrapping_add(1));
+}
+
+/// Current `Dep::TimelineActive` invalidation counter.
+pub fn active_version() -> u64 {
+    ACTIVE_VERSION.get()
+}
+
+/// Whether any running plugin surface, titlebar item, or composer pill currently depends on
+/// `Dep::TimelineActive`. Cached per window until reads or plugin lifecycle mutate.
 pub fn has_render_reader(app: &App) -> bool {
-    app.plugins
-        .running()
-        .any(|(_, p)| p.half.reads.borrow().values().any(|deps| deps.contains(&Dep::TimelineActive)))
+    let key = (READER_CACHE_GEN.get(), crate::plugin_host::contrib::epoch());
+    let slot = app.kernel.slots.untracked(&TIMELINE_NAV);
+    if let Some((rg, ce, hit)) = slot.cached_reader.get() && (rg, ce) == key {
+        return hit;
+    }
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    let hit = plugins.running().any(|(_, p)| p.half.reads.borrow().values().any(|d| d.contains(&Dep::TimelineActive)))
+        || plugins.titlebar_answers.borrow().iter().any(|(_, e)| e.deps.contains(&Dep::TimelineActive))
+        || plugins.pill_answers.borrow().iter().any(|(_, e)| e.deps.contains(&Dep::TimelineActive));
+    slot.cached_reader.set(Some((key.0, key.1, hit)));
+    hit
 }
 
 /// Advances opening/paging/placing seeks, expires pulse highlights, and wakes render-only
@@ -642,10 +674,11 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
         let anchor = active_anchor_stamp(app);
         let prev = app.kernel.slots.untracked(&TIMELINE_NAV).last_render_anchor.replace(anchor);
         if prev != anchor {
-            crate::plugin_host::bump();
+            ACTIVE_VERSION.set(ACTIVE_VERSION.get().wrapping_add(1));
             changed = true;
         }
     }
+    if matches!(app.kernel.slots.untracked(&TIMELINE_NAV).state, TimelineNavState::Idle) { return changed; }
     let current = app.kernel.slots.untracked(&TIMELINE_NAV).state.clone();
     match current {
         TimelineNavState::Idle => changed,

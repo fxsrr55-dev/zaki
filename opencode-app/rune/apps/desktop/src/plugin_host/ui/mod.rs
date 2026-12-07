@@ -4,9 +4,11 @@ mod code_field;
 mod code_node;
 pub(crate) mod dnd;
 pub(crate) mod editors;
+pub(crate) mod inspector;
 pub(crate) mod nodes;
 #[cfg(feature = "office")]
 mod office_nodes;
+pub(crate) mod panel_cache;
 pub mod panels;
 pub(crate) mod prompt_dialog;
 pub mod slots;
