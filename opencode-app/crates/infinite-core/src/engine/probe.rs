@@ -732,12 +732,14 @@ async fn hunt_chain(
         {
             if let Ok(mut g) = st().lock() {
                 g.prefer_warp_client = true;
+                g.warp_client_failed = false;
             }
             let (client_res, _) = new_warp_registration().await;
             if client_res["ok"].as_bool() == Some(true) {
                 net = remember_result(client_res);
             } else if let Ok(mut g) = st().lock() {
                 g.prefer_warp_client = false;
+                g.warp_client_failed = true;
             }
         }
         let ip = net["ip"].as_str().map(ToOwned::to_owned);
@@ -784,6 +786,7 @@ async fn hunt_chain(
         {
             if let Ok(mut g) = st().lock() {
                 g.prefer_warp_client = true;
+                g.warp_client_failed = false;
                 g.warp_tunnel = false;
             }
             warp_direct_stop().await;
