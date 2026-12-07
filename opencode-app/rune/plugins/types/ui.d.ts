@@ -4,6 +4,7 @@
 
 declare namespace ui {
     type Token = SemanticToken;
+    type Color = SemanticToken | HexColor;
     type Size = UiSize;
     type Node = UiNode;
     type Handler = UiHandler;
@@ -64,6 +65,7 @@ declare namespace ui {
     type GenUiProps = UiGenUiProps;
     type ProgressCircleProps = UiProgressCircleProps;
     type EmbedProps = UiEmbedProps;
+    type PerfChartProps = UiPerfChartProps;
     type Align = UiAlign;
     type Justify = UiJustify;
     type Direction = UiDirection;
