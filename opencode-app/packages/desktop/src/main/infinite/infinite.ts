@@ -31,6 +31,8 @@ export type Options = {
   vpnLocations: string
   socks: string
   warpEngine: "auto" | "client" | "builtin"
+  /** Opt-in WARP hardening for restrictive Wi-Fi networks. */
+  warpStable?: boolean
   burned: number
   /// The person picked Auto (engine-owned; setOptions leaves it alone).
   autoRoute?: boolean

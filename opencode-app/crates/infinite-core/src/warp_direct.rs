@@ -142,7 +142,7 @@ pub fn config(profile: Value, port: f64) -> Result<Value, String> {
     };
     let port_u16 = port as u16;
     Ok(Value::String(crate::engine::warp::build_wireproxy_conf(
-        &address, pk, peer, ep, port_u16,
+        &address, pk, peer, ep, port_u16, crate::engine::warp_stable(),
     )))
 }
 
@@ -234,7 +234,8 @@ pub async fn start(port: f64) -> Result<Value, String> {
     let tp = tunnel_path()?;
     let exe = tp.as_str().unwrap_or("");
     let cpath = conf_file();
-    let endpoints = crate::engine::warp::endpoint_candidates(&saved_ep);
+    let stable = crate::engine::warp_stable();
+    let endpoints = crate::engine::warp::endpoint_candidates(&saved_ep, stable);
 
     for ep in &endpoints {
         prof["endpoint"] = Value::String(ep.clone());
@@ -263,7 +264,7 @@ pub async fn start(port: f64) -> Result<Value, String> {
         }
 
         let started = Instant::now();
-        let deadline = started + Duration::from_millis(15_000);
+        let deadline = started + Duration::from_millis(if stable { 15_000 } else { 25_000 });
         let mut unanswered = false;
         while Instant::now() < deadline {
             let alive = running_lock()
@@ -278,7 +279,7 @@ pub async fn start(port: f64) -> Result<Value, String> {
                 ));
             }
             let log_txt = std::fs::read_to_string(log_file()).unwrap_or_default();
-            if started.elapsed() > Duration::from_secs(5)
+            if started.elapsed() > Duration::from_secs(if stable { 5 } else { 8 })
                 && crate::engine::warp::handshake_unanswered(&log_txt)
             {
                 unanswered = true;
@@ -347,8 +348,6 @@ mod tests {
         let text = cfg.as_str().unwrap();
         assert!(text.contains("BindAddress = 127.0.0.1:40001"));
         assert!(text.contains("2606:4700::2/128"));
-        assert!(text.contains("MTU = 1280"));
-        assert!(text.contains("PersistentKeepalive = 15"));
         assert_eq!(port_of(40001.0).unwrap(), 40001);
     }
 }
