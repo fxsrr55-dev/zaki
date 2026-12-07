@@ -255,6 +255,8 @@ impl SessionMenuHost for App {
     }
 
     fn tab_menu_extra(&self, uid: &str) -> Vec<crate::session_menu::Line> {
+        // Experimental › Snooze tabs adds its submenu after the others.
+        let snooze = crate::tabs::snooze::menu_lines(self, uid);
         if self.settings.new_navigation_enabled() {
             let mut out = crate::shell::navigation::groups::tab_menu_lines(self, uid);
             if let Some(t) = self.tab(uid)
@@ -264,12 +266,18 @@ impl SessionMenuHost for App {
                 lead.extend(out);
                 out = lead;
             }
+            out.extend(snooze);
             return out;
         }
-        crate::tabs::groups::tab_menu(self, uid)
+        let mut out = crate::tabs::groups::tab_menu(self, uid);
+        out.extend(snooze);
+        out
     }
 
-    fn run_tab_menu_extra(&mut self, uid: &str, menu_id: &str, _tx: &mut Tx) -> bool {
+    fn run_tab_menu_extra(&mut self, uid: &str, menu_id: &str, tx: &mut Tx) -> bool {
+        if crate::tabs::snooze::run_menu(self, uid, menu_id, tx) {
+            return true;
+        }
         if self.settings.new_navigation_enabled() {
             if let Some(t) = self.tab(uid)
                 && !t.is_draft()
@@ -347,6 +355,7 @@ impl SessionMenuHost for App {
         let open_gone = matches!(&*self.route, Route::Session { id: open, server: on } if on == server && (gone.contains(open) || gone.iter().any(|g| g == self.root_of(open))));
         self.tabs.retain(|t| t.is_draft() || t.server != *server || !gone.contains(&t.id));
         self.gestures.closed.remove(|id| gone.iter().any(|g| g == id));
+        crate::tabs::snooze::forget(self, server, gone);
         if open_gone {
             if let Some(next) = self.pick_inbox_successor(server, gone) {
                 self.open_inbox_session(&next, tx);
@@ -431,6 +440,26 @@ impl App {
     }
 }
 
+/// Moves the open session to `words` (the TUI's `/cd`): the server expands `~` and resolves
+/// a relative path against the session's directory. A failure says so in a toast with the
+/// server's words, as Desktop's `changeDirectory` does (`use-session-commands.tsx:337-353`).
+fn change_directory(s: &mut App, words: &str, _tx: &mut Tx) {
+    let Some(session) = s.open_root_session() else { return };
+    let directory = words.trim().to_owned();
+    if directory.is_empty() {
+        crate::status_toast::fail(s, opencode_i18n::t!("command.session.cd.required"), "");
+        return;
+    }
+    s.job(move |srv| {
+        let moved = srv.move_session(&session, &directory);
+        Box::new(move |s: &mut App, _tx: &mut Tx| {
+            if let Err(error) = moved {
+                crate::status_toast::failed_wire(s, opencode_i18n::t!("command.session.cd.failed"), &error);
+            }
+        }) as crate::jobs::Apply
+    });
+}
+
 /// Kernel feature registration for session context menus, rename, delete, unread, and preferences.
 pub struct SessionMenuFeature;
 
@@ -498,6 +527,24 @@ impl Feature<App> for SessionMenuFeature {
             .slash("export")
             .section("session")
             .when(|s| s.open_root_session().is_some_and(|id| !s.exporting(crate::servers::runtime::active(s), &id))),
+        );
+        // `/cd <path>` mirrors the TUI's: the server resolves `~` and relative paths against the
+        // session's directory, moving it to any folder, another project's too
+        // (`use-session-commands.tsx:337-353`). Hidden from the palette, which can't supply its
+        // argument; the composer's `/cd` lists directories for it.
+        builder.add_command(
+            CommandEntry::<App>::from_key(
+                "session.cd",
+                opencode_i18n::key!("command.session.cd"),
+                crate::commands::order::SESSION_CD,
+                |_, _| {},
+            )
+            .describe(opencode_i18n::key!("command.session.cd.description"))
+            .slash("cd")
+            .slash_words(change_directory)
+            .slash_complete(opencode_kernel::SlashComplete::Directory)
+            .hidden()
+            .when(|s| s.open_root_session().is_some()),
         );
         builder.add_command(
             CommandEntry::<App>::from_key(
