@@ -520,9 +520,14 @@ pub(super) async fn warp_direct_start(
                         && try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &prev, Some(3))
                             .await
                             .is_ok()
-                        && let Ok(mut g) = st().lock()
                     {
-                        g.warp_tunnel = true;
+                        if let Ok(mut g) = st().lock() {
+                            g.warp_tunnel = true;
+                        }
+                        // Still a failed rotation (same exit), but WARP itself works: say so.
+                        return Err(format!(
+                            "Could not get a new WARP address ({first_err}). The previous WARP connection is still on."
+                        ));
                     }
                     return Err(first_err);
                 }

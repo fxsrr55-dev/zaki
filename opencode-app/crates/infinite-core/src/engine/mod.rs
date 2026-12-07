@@ -1170,6 +1170,18 @@ pub fn cancel_rotation() {
     rotate_cancel_epoch().fetch_add(1, Ordering::SeqCst);
 }
 
+/// "Rotate until it works", past the normal attempt budget: a short fixed pause between tries so
+/// back-to-back WARP registrations and probe sessions do not run Cloudflare into 429s.
+pub(crate) const FOREVER_PAUSE: Duration = Duration::from_secs(2);
+
+/// Waits `FOREVER_PAUSE`, returning at once when Stop cancels the rotation.
+pub(crate) async fn forever_pause(cancel_at: u64) {
+    let until = Instant::now() + FOREVER_PAUSE;
+    while Instant::now() < until && !rotation_cancelled(cancel_at) {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
 fn switch_lock() -> &'static tokio::sync::Mutex<()> {
     SWITCH_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
@@ -1643,6 +1655,12 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
             }));
         }
         let forever = load_saved().rotate_forever;
+        if forever && tries >= budget {
+            forever_pause(cancel_at).await;
+            if rotation_cancelled(cancel_at) {
+                continue;
+            }
+        }
         if fails >= 2 && load_saved().auto_route {
             if !forever {
                 break;
@@ -2311,5 +2329,15 @@ mod tests {
         assert!(!super::rotation_cancelled(tok));
         super::cancel_rotation();
         assert!(super::rotation_cancelled(tok));
+    }
+
+    #[test]
+    fn forever_pause_ends_at_once_on_stop() {
+        let tok = super::rotate_cancel_token();
+        super::cancel_rotation();
+        let rt = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+        let t = std::time::Instant::now();
+        rt.block_on(super::forever_pause(tok));
+        assert!(t.elapsed() < super::FOREVER_PAUSE);
     }
 }

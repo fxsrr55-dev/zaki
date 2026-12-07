@@ -687,6 +687,9 @@ async fn hunt_chain(
         if !forever && attempt > max {
             break;
         }
+        if forever && attempt > max {
+            super::forever_pause(cancel_at).await;
+        }
         if super::rotation_cancelled(cancel_at) {
             let _ = auto_status("auto-rotate stopped by user.".into(), Some(true), time_str);
             return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
