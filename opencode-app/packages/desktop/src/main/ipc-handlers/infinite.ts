@@ -90,7 +90,8 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
       )
       return Effect.gen(function* () {
         // The work runs detached and only the wait for it is interruptible: Stop frees the caller, but the lock is
-        // held until the native call really settles, so no second action can start next to it.
+        // held until the native call really settles, so no second action can start next to it. The one exception is
+        // InfiniteStop, which force-unlocks on purpose so the user is not left waiting (see the comment there).
         const fiber = yield* Effect.forkChild(Fiber.join(runFork(run)), { startImmediately: true })
         active = fiber
         const exit = yield* Fiber.await(fiber)
@@ -289,6 +290,9 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
           pending.clear()
           const fiber = active
           active = undefined
+          // Frees the lock now instead of waiting for the native call to settle. Safe: forceUnlock bumps the lock
+          // epoch, so the old call's late release (unlockEpoch with its old epoch) cannot free a new holder's lock,
+          // and cancel_rotation stops the old rotation loop. The old call may still be winding down for a moment.
           const unlocked = forceUnlock()
           if (fiber) {
             yield* Fiber.interrupt(fiber)
