@@ -161,7 +161,7 @@ fn grouped(s: &App, collapse: bool) -> Option<Vec<Group>> {
         .tabs
         .iter()
         .enumerate()
-        .filter(|(_, t)| s.tab_visible(t) && !pins::holds(s, t))
+        .filter(|(_, t)| s.tab_in_strip(t) && !pins::holds(s, t))
         .map(|(index, t)| Item { index, server: &t.server, project: project_of(s, t).map(|p| p.id.as_str()) })
         .collect();
     if !collapse {
@@ -247,7 +247,7 @@ fn inputs(s: &App) -> u64 {
         Tracked::version(&s.sessions),
         Tracked::version(&s.projects),
         Tracked::version(&s.settings),
-        Tracked::version(&s.checkout),
+        s.checkout.version(),
         s.kernel.slots.version(&pins::PINS),
         crate::servers::runtime::version(),
     )
