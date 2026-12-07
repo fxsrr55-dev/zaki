@@ -2,7 +2,7 @@
 
 use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsResult, JsVal, Val, arg_opt_bool, arg_opt_decode, arg_opt_f64,
-    arg_str, async_method, call_fn_val, data_to_val, json_to_data, method,
+    arg_str, call_fn_val, data_to_val, json_to_data, method,
 };
 use rune::Tx;
 
@@ -39,8 +39,8 @@ return (function(rawDevtools, rawSiteCookies, rawClearSite, rawClearCache) {
 });
 "#;
 
-/// Per-VM cached async wrapper functions for `BrowserTab` handles so `tab(ctx, id)` never
-/// allocates new `AsyncBridge` handler slots on repeated `Browser.Get` / `Browser.Tabs` calls.
+/// Per-VM cached async wrapper functions for `BrowserTab` handles so repeated `Browser.Get` /
+/// `Browser.Tabs` calls reuse the compiled Promise error wrappers without re-evaluating JS.
 #[derive(Clone)]
 struct BrowserTabAsyncs {
     devtools: JsVal,
@@ -54,21 +54,12 @@ fn tab_asyncs(ctx: &mut HostCtx<'_>) -> JsResult<BrowserTabAsyncs> {
     if let Some(existing) = ctx.get_user_data::<BrowserTabAsyncs>() {
         return Ok(existing);
     }
-    let holder = ctx.new_object(5);
-    async_method(ctx, holder, "devtools", devtools::devtools)?;
-    async_method(ctx, holder, "siteCookies", devtools::site_cookies)?;
-    async_method(ctx, holder, "clearSite", devtools::clear_site)?;
-    async_method(ctx, holder, "clearCache", chrome::clear_cache)?;
-    async_method(ctx, holder, "readFile", chrome::read_file)?;
-    let get = |ctx: &mut HostCtx<'_>, name: &str| -> Val {
-        let k = ctx.key(name);
-        ctx.obj_get(holder, k).unwrap_or(Val::UNDEFINED)
-    };
-    let raw_devtools = get(ctx, "devtools");
-    let raw_site_cookies = get(ctx, "siteCookies");
-    let raw_clear_site = get(ctx, "clearSite");
-    let raw_clear_cache = get(ctx, "clearCache");
-    let raw_read_file = get(ctx, "readFile");
+    use opencode_plugin_runtime::js::tracked_async_fn;
+    let raw_devtools = tracked_async_fn(ctx, "BrowserTab.DevtoolsAsync", devtools::devtools)?;
+    let raw_site_cookies = tracked_async_fn(ctx, "BrowserTab.SiteCookiesAsync", devtools::site_cookies)?;
+    let raw_clear_site = tracked_async_fn(ctx, "BrowserTab.ClearSiteAsync", devtools::clear_site)?;
+    let raw_clear_cache = tracked_async_fn(ctx, "BrowserTab.ClearCacheAsync", chrome::clear_cache)?;
+    let raw_read_file = tracked_async_fn(ctx, "BrowserTab.ReadFileAsync", chrome::read_file)?;
     let wrapped = opencode_plugin_runtime::chunk::eval_call(
         ctx,
         "=BrowserTab.asyncs",
@@ -76,8 +67,7 @@ fn tab_asyncs(ctx: &mut HostCtx<'_>) -> JsResult<BrowserTabAsyncs> {
         &[raw_devtools, raw_site_cookies, raw_clear_site, raw_clear_cache],
     )?;
     let pin = |ctx: &mut HostCtx<'_>, obj: Val, name: &str| -> JsResult<JsVal> {
-        let k = ctx.key(name);
-        let v = ctx.obj_get(obj, k).unwrap_or(Val::UNDEFINED);
+        let v = ctx.obj_get_str(obj, name).unwrap_or(Val::UNDEFINED);
         JsVal::pin(ctx, v)
             .ok_or_else(|| JsError::runtime(format!("BrowserTab: failed to pin {name}")))
     };

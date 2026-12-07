@@ -17,7 +17,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use opencode_plugin_runtime::js::{
-    Completer, Data, HostCtx, JsError, JsResult, Val, arg_opt_decode, arg_str, arg_val,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_opt_decode, arg_str, arg_val,
     async_method, data_to_val, method, val_to_data,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,7 +29,7 @@ use machine::{MAX_EMBEDS_PER_PLUGIN, PendingEmbedCdpKind, validate_embed_url, va
 #[cfg(not(target_arch = "wasm32"))]
 use machine::PendingEmbedCdp;
 pub use bridge::take_messages;
-pub use poll::{active_mounted_tab_ids, changes, close_all, engine_version, is_embed_tab, on_engine_tab_closed, on_ime, poll, reap_plugin, version};
+pub use poll::{active_mounted_tab_ids, changes, close_all, engine_version, has_any, is_embed_tab, on_engine_tab_closed, on_ime, poll, reap_plugin, version};
 pub use view::view;
 use super::super::cx::{self, Dep, Request};
 use super::super::services::{lazy_signals, with_app};
@@ -250,7 +250,7 @@ fn defer_to_owner(app: &App, f: impl FnOnce(&mut App, &mut Tx) + Send + 'static)
     }
 }
 
-fn create_async(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn create_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let opts: opencode_plugin_spec::EmbedCreateOptions =
         arg_opt_decode(ctx, args, 0, "Embeds.CreateAsync")?;
     let (plugin_id, vm_id) = caller_identity(ctx)?;
@@ -412,7 +412,7 @@ fn create_in_app(
     }
 }
 
-fn eval_async(ctx: &mut HostCtx<'_>, args: &[Val], done: Completer) -> JsResult<()> {
+fn eval_async(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let embed_id = arg_str(ctx, args, 0)?;
     let js = arg_str(ctx, args, 1)?;
     let (plugin_id, _) = caller_identity(ctx)?;

@@ -9,7 +9,7 @@ use std::rc::Rc;
 use opencode_plugin_spec as spec;
 
 use super::{
-    Completer, Data, HostCtx, JsError, JsFn, JsResult, Val, arg_data, arg_decode, arg_f64,
+    Completer, Data, DirectArgs, HostCtx, JsError, JsFn, JsResult, Val, arg_data, arg_decode, arg_f64,
     arg_opt_decode, arg_opt_str, arg_str, arg_val, async_method, data_to_val, method, with_app,
 };
 use crate::App;
@@ -26,7 +26,7 @@ pub(crate) static LAYOUT_SCROLL: opencode_kernel::Slot<LayoutScrollSlot> =
 
 #[derive(Default)]
 pub(crate) struct LayoutScrollSlot {
-    pub offsets: HashMap<(Rc<str>, String), f64>,
+    pub offsets: HashMap<Rc<str>, HashMap<String, f64>>,
 }
 
 /// Resolves a plugin's panel argument into a canonical `"<plugin>:<tab>"` key, supporting both
@@ -53,27 +53,24 @@ pub(crate) fn set_scroll_offset(app: &mut App, plugin: &Rc<str>, key: String, of
     }
     let clamped = offset.max(0.0);
     let slot = app.kernel.slots.get_mut(&LAYOUT_SCROLL);
-    let full = (plugin.clone(), key);
-    if !slot.offsets.contains_key(&full) {
-        let count = slot.offsets.keys().filter(|(p, _)| p == plugin).count();
-        if count >= MAX_SCROLL_KEYS_PER_PLUGIN {
-            return;
-        }
+    let map = slot.offsets.entry(Rc::clone(plugin)).or_default();
+    if !map.contains_key(&key) && map.len() >= MAX_SCROLL_KEYS_PER_PLUGIN {
+        return;
     }
-    slot.offsets.insert(full, clamped);
+    map.insert(key, clamped);
 }
 
 /// Dependency version for `Dep::LayoutScroll`.
 pub(crate) fn scroll_version(app: &App, plugin: &Rc<str>, key: &str) -> u64 {
     let mut h = DefaultHasher::new();
-    app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.get(&(plugin.clone(), key.to_owned())).map(|v| v.to_bits()).hash(&mut h);
+    app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.get(plugin.as_ref()).and_then(|m| m.get(key)).map(|v| v.to_bits()).hash(&mut h);
     h.finish()
 }
 
 /// Clears persisted scroll offsets for `plugin` when that plugin stops.
 pub(crate) fn clear_plugin_scroll(app: &mut App, plugin: &str) {
-    if app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.keys().any(|(p, _)| p.as_ref() == plugin) {
-        app.kernel.slots.get_mut(&LAYOUT_SCROLL).offsets.retain(|(p, _), _| p.as_ref() != plugin);
+    if app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.contains_key(plugin) {
+        app.kernel.slots.get_mut(&LAYOUT_SCROLL).offsets.remove(plugin);
     }
 }
 
@@ -344,13 +341,13 @@ fn buttons(ctx: &mut HostCtx<'_>, plugin: &Rc<str>, spec: Val) -> Vec<crate::sta
         if !ctx.is_object(action) {
             continue;
         }
-        if ctx.obj_get(action, k_reveal).and_then(|v| ctx.to_string_lossy(v)).is_some() {
+        if ctx.obj_get(action, k_reveal).and_then(|v| ctx.as_str(v)).is_some() {
             continue;
         }
-        let label = ctx.obj_get(action, k_label).and_then(|v| ctx.to_string_lossy(v)).unwrap_or_default();
-        let secondary = ctx.obj_get(action, k_variant).and_then(|v| ctx.to_string_lossy(v)).as_deref() == Some("secondary");
+        let label = ctx.obj_get(action, k_label).and_then(|v| ctx.as_str(v)).unwrap_or_default();
+        let secondary = ctx.obj_get(action, k_variant).and_then(|v| ctx.as_str(v)).as_deref() == Some("secondary");
         let run = ctx.obj_get(action, k_run).filter(|v| !v.is_nullish()).and_then(|v| JsFn::pin(ctx, v));
-        let url = ctx.obj_get(action, k_url).and_then(|v| ctx.to_string_lossy(v));
+        let url = ctx.obj_get(action, k_url).and_then(|v| ctx.as_str(v));
         out.push(crate::status_toast::PluginButton { label, secondary, plugin: plugin.clone(), run, url });
     }
     out
@@ -394,6 +391,7 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
             panel,
             session: o.session_id,
             instance: o.instance,
+            pane: o.pane,
             background: o.background == Some(true),
             mode: o.mode,
             instant: o.transition == Some(spec::Transition::None),
@@ -404,12 +402,7 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "TogglePanel", move |ctx, args| {
         let panel = arg_str(ctx, args, 0)?;
         let o: spec::OpenPanelOptions = arg_opt_decode(ctx, args, 1, "OpenPanelOptions")?;
-        cx::ask(&q, Request::TogglePanel {
-            panel,
-            session: o.session_id,
-            instance: o.instance,
-            instant: o.transition == Some(spec::Transition::None),
-        });
+        cx::ask(&q, Request::TogglePanel { panel, session: o.session_id, instance: o.instance, pane: o.pane, instant: o.transition == Some(spec::Transition::None) });
         Ok(Val::UNDEFINED)
     });
     let q = p.clone();
@@ -445,16 +438,18 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "SideWidth", |_, _| {
         cx::read(Dep::SideWidth);
         with_app("Layout.SideWidth", |app| {
-            let laid_w = app.kernel.slots.get(&crate::panels::SIDE).laid_w.get();
-            Ok(Val::num(f64::from(app.side_width(laid_w))))
+            Ok(Val::num(f64::from(crate::plugin_host::ui::panels::side_width_for_plugin(app))))
         })
     });
     let q = p.clone();
     method(ctx, obj, "ResizeSide", move |_, args| {
         let width = arg_f64(args, 0)?;
-        if width.is_finite() {
-            cx::ask(&q, Request::ResizeSide(width as f32));
-        }
+        if width.is_finite() { cx::ask(&q, Request::ResizeSide(width as f32)); }
+        Ok(Val::UNDEFINED)
+    });
+    let q = p.clone();
+    method(ctx, obj, "SetPanelCompact", move |ctx, args| {
+        cx::ask(&q, Request::SetPanelCompact { panel: arg_str(ctx, args, 0)?, compact: super::arg_bool(args, 1)? });
         Ok(Val::UNDEFINED)
     });
     method(ctx, obj, "StoredPanels", |ctx, args| {
@@ -479,7 +474,7 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
         let key = arg_str(ctx, args, 0)?;
         cx::read(Dep::LayoutScroll(q.clone(), key.clone()));
         with_app("Layout.ScrollGet", |app| {
-            let off = app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.get(&(q.clone(), key)).copied();
+            let off = app.kernel.slots.untracked(&LAYOUT_SCROLL).offsets.get(q.as_ref()).and_then(|m| m.get(&key)).copied();
             Ok(off.map_or(Val::NULL, Val::num))
         })
     });
@@ -601,6 +596,14 @@ fn layout(ctx: &mut HostCtx<'_>, p: &Rc<str>, obj: Val) -> JsResult<()> {
 
 /// Where a plugin's panel is in a session: 0 closed, 1 listed, 2 selected, 3 on screen.
 pub fn panel_state(app: &App, plugin: &str, panel: &str, session: &str) -> u64 {
+    if panel.contains(':') { return app.tab_state(session, panel); }
+    let mut buf = [0u8; 128];
+    if let Some(need) = plugin.len().checked_add(1).and_then(|n| n.checked_add(panel.len())) && need <= buf.len() {
+        buf[..plugin.len()].copy_from_slice(plugin.as_bytes());
+        buf[plugin.len()] = b':';
+        buf[plugin.len() + 1..need].copy_from_slice(panel.as_bytes());
+        if let Ok(key) = std::str::from_utf8(&buf[..need]) { return app.tab_state(session, key); }
+    }
     app.tab_state(session, &resolve_tab_key(plugin, panel, None))
 }
 
@@ -609,7 +612,7 @@ pub fn narrow(app: &App) -> bool {
     app.narrow()
 }
 
-fn dialog_confirm(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Completer) -> JsResult<()> {
+fn dialog_confirm(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let s: spec::DialogConfirmSpec = arg_decode(ctx, args, 0, "DialogConfirmSpec")?;
     cx::ask(
         p,
@@ -626,7 +629,7 @@ fn dialog_confirm(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Comple
     Ok(())
 }
 
-fn dialog_alert(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Completer) -> JsResult<()> {
+fn dialog_alert(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let s: spec::DialogAlertSpec = arg_decode(ctx, args, 0, "DialogAlertSpec")?;
     cx::ask(
         p,
@@ -641,7 +644,7 @@ fn dialog_alert(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Complete
     Ok(())
 }
 
-fn dialog_prompt(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Completer) -> JsResult<()> {
+fn dialog_prompt(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let s: spec::DialogPromptSpec = arg_decode(ctx, args, 0, "DialogPromptSpec")?;
     cx::ask(
         p,
@@ -660,7 +663,7 @@ fn dialog_prompt(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Complet
     Ok(())
 }
 
-fn dialog_select(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Completer) -> JsResult<()> {
+fn dialog_select(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let s: spec::DialogSelectSpec = arg_decode(ctx, args, 0, "DialogSelectSpec")?;
     let options = s
         .options
@@ -764,7 +767,7 @@ fn build_menu_entries(
     menu
 }
 
-fn open_menu(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: &[Val], done: Completer) -> JsResult<()> {
+fn open_menu(ctx: &mut HostCtx<'_>, p: &Rc<str>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
     let s: spec::MenuOpenSpec = arg_decode(ctx, args, 0, "MenuOpenSpec")?;
     let anchor = if let Some(key) = s.anchor_key.filter(|k| !k.is_empty()) {
         crate::popup::PopupAnchor::Key(key)

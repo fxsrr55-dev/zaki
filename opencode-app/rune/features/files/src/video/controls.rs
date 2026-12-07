@@ -34,7 +34,7 @@ const TIME: TextStyle = TextStyle::new(14.0, 400.0)
 fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &str) -> El {
     let outside = crate::data::is_outside(path);
     let can_browser = !outside && super::is_open_web_video(path) && s.can_preview_in_browser(session_id);
-    let can_reveal = !crate::data::is_virtual_skill(path)
+    let can_reveal = !crate::data::is_virtual(path)
         && if outside { s.can_reveal_outside() } else { s.can_open_in() };
     let mut actions = Vec::new();
     if can_browser {
@@ -195,6 +195,7 @@ fn controls<H: FilesHost + 'static>(sid: &str, path: &str, v: &FileVideo, w: f32
         .linear_gradient(std::f32::consts::PI, SCRIM_STOPS.map(|(at, a)| (at, Color::BLACK.alpha(a))));
     let buttons = row()
         .key("media-buttons")
+        .instant_changes()
         .pin(Some(0.0), None, Some(0.0), Some(TIMELINE))
         .h(BUTTON)
         .center_y()
@@ -322,6 +323,7 @@ fn disabled_button(key: &'static str, glyph: &'static Icon, label: &'static str)
 
 fn timeline_shell(track: f32, played: f32, scrubbing: bool) -> El {
     el().key("media-timeline")
+        .instant_changes()
         .pin(Some(0.0), None, Some(0.0), Some(0.0))
         .h(TIMELINE)
         .role("slider")

@@ -354,9 +354,9 @@ function rawMessages(env, view, sid, raws, generation, exporting, look) {
             opacity: disabled ? 0.5 : 1,
             onPress: disabled
                 ? null
-                : view.Handler(() => {
+                : () => {
                       startExport(env, sid);
-                  }),
+                  },
         },
         [ui.icon("download", EXPORT_ICON), ui.text(words, EXPORT_TEXT)]
     );
@@ -379,7 +379,7 @@ function rawMessages(env, view, sid, raws, generation, exporting, look) {
                 key: `raw-${id}`,
                 label: `${kind} ${id}`,
                 corners: RAW_CORNERS[first ? 1 : 0][last && !isOpen ? 1 : 0],
-                onPress: view.Handler(() => {
+                onPress: () => {
                     if (open[id]) {
                         delete open[id];
                     } else {
@@ -387,7 +387,7 @@ function rawMessages(env, view, sid, raws, generation, exporting, look) {
                     }
                     env.state.toggles += 1;
                     env.refresh();
-                }),
+                },
             },
             [
                 ui.text(`${kind} `, RAW_KIND),
@@ -567,7 +567,7 @@ tab.panel = function (env, view, props) {
     const exp = env.state.export;
     const exporting = exp.kind === "exporting" && exp.sessionId === sid;
     const look = `${env.Theme.Current().id}:${env.Theme.IsDark()}:${env.I18n.Locale().id}`;
-    const version = `${session ? session.version : null}:${generation}:${env.state.toggles}:${exporting}:${wide}:${Math.round(props.width)}:${props.placement}:${look}`;
+    const version = `${session ? session.version : null}:${generation}:${env.state.toggles}:${exporting}:${wide}:${props.placement}:${look}`;
     return view.Memo(`panel-${sid}`, version, () => {
         // The figures move only with the session and its messages: a rebuild for a raw message
         // opening or an export reuses them.

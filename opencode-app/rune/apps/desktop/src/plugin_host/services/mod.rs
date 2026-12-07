@@ -40,16 +40,14 @@ use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune_psychoscript::Host;
-
 #[allow(unused_imports)]
 pub use opencode_plugin_runtime::js::{
     self, Completer, Data, DirectArgs, HostCtx, JsError, JsFn, JsObj, JsResult, JsVal, Record,
     Val, arg_bool, arg_bytes, arg_data, arg_decode, arg_f64, arg_fn, arg_i64, arg_obj,
     arg_opt_bool, arg_opt_bytes, arg_opt_decode, arg_opt_f64, arg_opt_fn, arg_opt_i64,
-    arg_opt_str, arg_opt_u64, arg_str, arg_str_vec, arg_u64, arg_val, async_method,
-    bind_async_method, bytes_of, call_fn_val, data_to_val, fire_signal, json_to_data,
-    json_to_val, make_bytes, map, method, record, snapshot, val_to_data,
+    arg_opt_str, arg_opt_u64, arg_str, arg_str_vec, arg_u64, arg_val, async_method, bytes_of,
+    call_fn_val, data_to_val, fire_signal, json_to_data, json_to_val, make_bytes, map, method,
+    record, snapshot, val_to_data,
 };
 
 use super::cx::{self, Dep};
@@ -62,19 +60,7 @@ pub use session::session_version;
 pub(crate) use session::CachedUsage;
 pub use store::store_version;
 pub use watch::{fire_watched, sync_editor_watches};
-pub(crate) use watch::SessionInputs;
-
-/// Services later packages bring, and which.
-const PENDING: &[(&str, &str)] = &[];
-
-/// Window-half-only services.
-const WINDOW_ONLY: &[&str] = &[
-    "Popover", "Dialog", "Menu", "Layout", "Links", "Commands", "Diff", "Office", "Browser",
-    "Embeds", "Windows", "Composer", "Images", "Tabs", "Video", "Audio", "Timeline", "Comments",
-];
-
-/// App-half-only services.
-const APP_ONLY: &[&str] = &["Askpass"];
+pub(crate) use watch::{CachedSessionSweep, SessionInputs};
 
 pub use opencode_plugin_runtime::contribs::Held;
 
@@ -107,24 +93,23 @@ pub fn reap(half: &Half, keep_vm: Option<u64>) {
 
 /// `ctx.GetService(name)`, built once per VM.
 pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult<Val> {
-    if ctx.with_user_data::<ServiceCache, _>(|_| ()).is_none() {
-        ctx.set_user_data(ServiceCache::default());
-    }
     let cached = ctx
         .with_user_data::<ServiceCache, _>(|c| c.0.get(name).cloned())
         .flatten();
     if let Some(found) = cached {
         return Ok(found.val(ctx));
     }
-    if vmx.half.kind == Kind::App && WINDOW_ONLY.contains(&name) {
-        return Err(JsError::runtime(format!(
-            "{name} is a window service: the app half has no window"
-        )));
-    }
-    if vmx.half.kind == Kind::Window && APP_ONLY.contains(&name) {
-        return Err(JsError::runtime(format!(
-            "{name} is an app service: get it in the app half (app.js)"
-        )));
+    if let Some(svc) = opencode_plugin_spec::ServiceName::parse(name) {
+        let half = match vmx.half.kind {
+            Kind::Window => opencode_plugin_spec::Half::Window,
+            Kind::App => opencode_plugin_spec::Half::App,
+        };
+        if !svc.halves().contains(&half) {
+            return Err(JsError::runtime(match vmx.half.kind {
+                Kind::App => format!("{name} is a window service: the app half has no window"),
+                Kind::Window => format!("{name} is an app service: get it in the app half (app.js)"),
+            }));
+        }
     }
     let obj = ctx.new_object(8);
     match name {
@@ -164,16 +149,10 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
         "Windows" => super::aux_windows::build(ctx, vmx, obj)?,
         "Timeline" => timeline::build(ctx, vmx, obj)?,
         "Comments" => comments::build(ctx, vmx, obj)?,
-        _ => {
-            let why = PENDING.iter().find(|(n, _)| *n == name).map_or_else(
-                || format!("there is no service {name:?}"),
-                |(_, pkg)| format!("{name} isn't in this app yet ({pkg} brings it)"),
-            );
-            return Err(JsError::runtime(why));
-        }
+        _ => return Err(JsError::runtime(format!("there is no service {name:?}"))),
     }
     if let Some(pin) = JsObj::pin(ctx, obj) {
-        ctx.with_user_data_mut::<ServiceCache, _>(|c| {
+        ctx.with_user_data_or_default::<ServiceCache, _>(|c| {
             c.0.insert(name.to_owned(), pin);
         });
     }
@@ -182,13 +161,6 @@ pub fn get_service(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
 
 /// Alias matching `bridge::ctx`'s call site `services::get`.
 pub use get_service as get;
-
-/// Registers host-level async functions that require `&mut Host` during VM setup
-/// (`Process` runtime handles and native services).
-pub fn asyncs(host: &mut Host<'_>, obj: Val, half: &Rc<Half>) -> JsResult<()> {
-    process::asyncs(host, obj, half)?;
-    super::native::asyncs(host, obj)
-}
 
 /// A host signal: created via `vmx.script_signal`, pinned in `vmx.half.signals` under `name`.
 pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult<Val> {
@@ -201,6 +173,7 @@ pub fn make_signal(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str) -> JsResult
     let pin = JsVal::pin(ctx, s)
         .ok_or_else(|| JsError::runtime(format!("failed to pin host signal {name}")))?;
     vmx.half.signals.borrow_mut().insert(key, pin);
+    vmx.half.note_signal(name);
     Ok(s)
 }
 
@@ -240,11 +213,8 @@ pub fn lazy_signals(
     service: &str,
     fields: &'static [&'static str],
 ) -> JsResult<()> {
-    let names = ctx.new_array(fields.len());
-    for &f in fields {
-        let s = ctx.new_str(f);
-        ctx.array_push(names, s);
-    }
+    let name_vals: Vec<Val> = fields.iter().map(|&f| ctx.new_str(f)).collect();
+    let names = ctx.new_array_from(&name_vals);
     let v = vmx.clone();
     let svc = service.to_owned();
     let make = ctx.new_local_fn("lazy_signal", move |ctx, args| {
@@ -263,7 +233,6 @@ pub fn lazy_signals(
     )?;
     Ok(())
 }
-
 
 /// `ctx.CreateEditor(initial)`: the n-th editor this setup made is the window's n-th text field
 /// of the plugin, its text and caret kept across reloads.
@@ -382,13 +351,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
     match dep {
         Dep::Session(id) => session_version(app, id).hash(&mut h),
         Dep::Routed => app.active_session_id().hash(&mut h),
-        Dep::Sessions => {
-            let running = watch::running_ancestors(app);
-            app.sessions
-                .iter()
-                .map(|s| session::session_version_for(app, s, running.contains(s.id.as_str())))
-                .for_each(|v| v.hash(&mut h));
-        }
+        Dep::Sessions => return watch::sessions_dep_hash(app),
         Dep::Model(provider, model) => session::model_version(app, provider, model).hash(&mut h),
         Dep::Models => session::models_version(app).hash(&mut h),
         Dep::Resource(plugin, path) => app
@@ -413,8 +376,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
                 .hash(&mut h)
         }
         Dep::SideWidth => {
-            let laid_w = app.kernel.slots.get(&crate::panels::SIDE).laid_w.get();
-            app.side_width(laid_w).to_bits().hash(&mut h);
+            super::ui::panels::side_width_for_plugin(app).to_bits().hash(&mut h);
         }
         Dep::StoredPanels(sid) => {
             let root = app.panel_root(sid);
@@ -429,12 +391,12 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::ReducedMotion => (*app.appearance_state.reduced_motion).hash(&mut h),
         Dep::HostWindowCount => crate::windows::host_window_count().hash(&mut h),
         Dep::Tooltip(key) => super::ui::tooltip::dep_version(app, key).hash(&mut h),
-        Dep::Now => (*app.now_ms).hash(&mut h),
         Dep::Server => (app.server_key(), app.can_write()).hash(&mut h),
         Dep::Servers => servers_version(app).hash(&mut h),
         Dep::Contract(id) => store::contract_generation(id).hash(&mut h),
-        Dep::Dev(name) => format!("{:?}", diag::get(app, name)).hash(&mut h),
+        Dep::Dev(name) => super::ui::surfaces::hash_data(&diag::get(app, name), &mut h),
         Dep::Console => super::console::version().hash(&mut h),
+        Dep::Perf => crate::shell::perf::dep_version(app).hash(&mut h),
         Dep::Diff(session) => super::native::diff::version(app, session).hash(&mut h),
         Dep::DiffMode => (app.kernel.slots.get(&crate::review::REVIEW).diff_mode
             == rune_kit::diff::DiffMode::Split)
@@ -507,7 +469,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
                 sel.model.provider,
                 sel.model.id,
                 sel.model.variant,
-                app.composer_ext.pickers.models.len(),
+                app.composer_ext.pickers.catalog.models.len(),
                 app.composer_ext.pickers.open().map(crate::pickers::Kind::key),
                 crate::quote::QuoteHost::quote_session(app).is_some(),
             )
@@ -553,9 +515,7 @@ pub fn servers_version(app: &App) -> u64 {
     crate::servers::version().hash(&mut h);
     crate::servers::runtime::version().hash(&mut h);
     crate::servers::health::version().hash(&mut h);
-    let mut health: Vec<_> = app.plugins.shared.facts.health.iter().collect();
-    health.sort();
-    health.hash(&mut h);
+    rune::Tracked::untracked(&app.plugins).shared.facts.health_version.hash(&mut h);
     h.finish()
 }
 

@@ -16,7 +16,7 @@ use opencode_plugin_runtime::theme::shadows;
 
 use super::plugin::{Contribs, Half, Kind};
 use crate::App;
-use crate::plugin_host::{bridge, console, cx, requests, services, surfaces, ui};
+use crate::plugin_host::{bridge, console, cx, requests, surfaces, ui};
 
 /// One VM's view of its half, held by every binding it has.
 pub struct Vmx {
@@ -25,8 +25,6 @@ pub struct Vmx {
     pub vm: Cell<u64>,
     /// `require("@rune/signal").new`.
     pub script_signal: JsFn,
-    /// The host's async functions, by name (`Process.RunAsync`, etc.).
-    pub asyncs: JsObj,
     /// The hot-state object shared with `@opencode/plugin` (`save` / `load`).
     pub hot: JsObj,
     warned: RefCell<HashSet<String>>,
@@ -79,9 +77,14 @@ pub fn invoke_in_vm(vm_id: u64, f: &JsFn, args: &[Data]) -> Result<Data, String>
 /// The options every plugin half's script runs with.
 pub fn options(half: Rc<Half>) -> ScriptOptions {
     let kind = half.kind;
+    let strict_props = cfg!(debug_assertions)
+        || crate::flag("--plugin-hot")
+        || half.tier == crate::plugin_host::Tier::Dev;
     let log_half = half.clone();
     let around_half = half.clone();
     let mut options = ScriptOptions::new()
+        .with_ui(kind == Kind::Window)
+        .strict_props(strict_props)
         .palette(Rc::new(palette))
         .shadows(Rc::new(shadows))
         .text(TextStyle::new(13.0, 440.0), [440.0, 530.0, 600.0, 700.0])
@@ -95,38 +98,28 @@ pub fn options(half: Rc<Half>) -> ScriptOptions {
             }
             console::push(&log_half.id, level, line)
         });
-    for node in ui::nodes::all() {
-        options = options.node(node);
+    if kind == Kind::Window {
+        for node in ui::nodes::all() {
+            options = options.node(node);
+        }
     }
     options
 }
 
 fn setup(host: &mut Host<'_>, half: &Rc<Half>) -> JsResult<()> {
     let hot = opencode_plugin_runtime::contribs::register_modules(host)?;
-    let (script_signal, asyncs) = {
-        let sig_val = host.script_signal();
-        let mut ctx = host.ctx();
-        let asyncs_val = ctx.new_object(16);
-        let script_signal = JsFn::pin(&mut ctx, sig_val)
-            .ok_or_else(|| JsError::runtime("script_signal is not callable"))?;
-        let asyncs = JsObj::pin(&mut ctx, asyncs_val)
-            .ok_or_else(|| JsError::runtime("asyncs object is not an object"))?;
-        (script_signal, asyncs)
-    };
+    let sig_val = host.script_signal();
+    let ctx = host.ctx();
+    let script_signal = JsFn::pin(ctx, sig_val)
+        .ok_or_else(|| JsError::runtime("script_signal is not callable"))?;
     let vmx = Rc::new(Vmx {
         half: half.clone(),
         vm: Cell::new(0),
         script_signal,
-        asyncs: asyncs.clone(),
         hot,
         warned: RefCell::default(),
     });
-    let asyncs_val = {
-        let ctx = host.ctx();
-        ctx.set_user_data(Rc::clone(&vmx));
-        asyncs.val(ctx)
-    };
-    services::asyncs(host, asyncs_val, half)?;
+    ctx.set_user_data(vmx);
     Ok(())
 }
 
@@ -143,6 +136,9 @@ fn start(ctx: &mut HostCtx<'_>, module: Val, vm: u64, kind: Kind) -> JsResult<()
     let fire = JsFn::pin(ctx, fire_val)
         .ok_or_else(|| JsError::runtime("failed to pin signal fire helper"))?;
     vmx.half.fire.borrow_mut().insert(vm, fire);
+    let async_count = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    vmx.half.in_flight_async.borrow_mut().insert(vm, async_count.clone());
+    opencode_plugin_runtime::js::install_async_tracker(ctx, async_count)?;
     *vmx.half.made.borrow_mut() = Some((vm, Contribs::default()));
     vmx.half.editors_made.set(0);
     let plugin_ctx = bridge::ctx::build(ctx, &vmx, &vmx.hot)?;
@@ -175,9 +171,8 @@ fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
             .and_then(|p| p.script())
             .filter(|s| s.vm_id() == Some(old_vm))
         {
-            let sig = old_sig.clone();
             script
-                .spawn_fn_with(&old_fire, move |ctx| vec![sig.val(ctx), ctx.new_str(reason)], None)
+                .spawn_fn_with(&old_fire, |ctx| vec![old_sig.val(ctx), ctx.new_str(reason)], None)
                 .ok();
             return true;
         }
@@ -190,7 +185,7 @@ fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
     {
         app_half
             .script
-            .spawn_fn_with(&old_fire, move |ctx| vec![old_sig.val(ctx), ctx.new_str(reason)], None)
+            .spawn_fn_with(&old_fire, |ctx| vec![old_sig.val(ctx), ctx.new_str(reason)], None)
             .ok();
     }
 }

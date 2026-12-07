@@ -1,13 +1,15 @@
 //! App (the running app's facts, lifecycle signals, options, CLI, badge, dirs) and System
 //! (the clipboard, the browser, the file manager, OS default path opening, and the clock).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use super::record;
 use super::{
     HostCtx, JsError, JsResult, Val, arg_f64, arg_opt_i64, arg_opt_str, arg_str, async_method,
-    json_to_val, lazy_signals, method, with_app,
+    json_to_val, lazy_signals, method,
 };
 use crate::plugin_host::cx::{self, Request};
 use crate::plugin_host::plugin::Kind;
@@ -109,14 +111,11 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
                     return Ok(Val::NULL);
                 }
                 let program = argv.remove(0);
+                let arg_vals: Vec<Val> = argv.iter().map(|a| ctx.new_str(a)).collect();
+                let args_arr = ctx.new_array_from(&arg_vals);
                 Ok(record(ctx, 2, |out| {
                     out.str("program", &program);
-                    out.array("args", argv.len(), |ctx, arr| {
-                        for a in argv {
-                            let s = ctx.new_str(&a);
-                            ctx.array_push(arr, s);
-                        }
-                    });
+                    out.val("args", args_arr);
                 }))
             }
             #[cfg(target_arch = "wasm32")]
@@ -193,13 +192,10 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         let path = arg_str(ctx, args, 0)?;
         Ok(Val::bool(open_confined_path(&pid_open, &path)))
     });
-    method(ctx, obj, "Now", |_, _| {
-        cx::read(cx::Dep::Now);
-        with_app("System.Now", |app| Ok(Val::num(*app.now_ms as f64)))
-    });
+    method(ctx, obj, "Now", |_, _| Ok(Val::num(current_now_ms() as f64)));
     method(ctx, obj, "UtcOffset", |_, args| {
         let ms = arg_f64(args, 0)?;
-        Ok(Val::num(f64::from(rune::LocalTime::at(ms as i64).offset)))
+        Ok(Val::num(f64::from(cached_utc_offset(ms as i64, current_now_ms()))))
     });
     method(ctx, obj, "FreePort", |_, _| {
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -216,6 +212,43 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, name: &str, obj: Val) -> JsRe
         Ok(ctx.new_str(&id))
     });
     Ok(())
+}
+
+struct OffsetCache {
+    now_min: i64,
+    offsets: HashMap<i64, i32>,
+}
+
+const OFFSET_CACHE_CAP: usize = 1024;
+
+/// Match `tick.rs`: fixture/story/demo runs use the deterministic `app.now_ms` clock,
+/// while live windows and the `app` half read live integer Unix ms from `wall_ms()`.
+fn current_now_ms() -> i64 {
+    cx::with_app(|app| (!app.live()).then(|| *app.now_ms))
+        .flatten()
+        .unwrap_or_else(opencode_platform::wall_ms)
+}
+
+/// Local UTC offset (seconds east of UTC) at `ms`, cached per UTC minute `ms.div_euclid(60_000)`
+/// and flushed whenever `now_ms` rolls to a new wall-clock minute (or past `OFFSET_CACHE_CAP`).
+/// Keying by `ms`'s own minute preserves DST differences across historical/future timestamps while
+/// picking up OS timezone changes within 60 s.
+fn cached_utc_offset(ms: i64, now_ms: i64) -> i32 {
+    thread_local! {
+        static OFFSET_CACHE: RefCell<OffsetCache> = RefCell::new(OffsetCache {
+            now_min: i64::MIN,
+            offsets: HashMap::new(),
+        });
+    }
+    let at_min = ms.div_euclid(60_000);
+    let now_min = now_ms.div_euclid(60_000);
+    OFFSET_CACHE.with_borrow_mut(|cache| {
+        if cache.now_min != now_min || (cache.offsets.len() >= OFFSET_CACHE_CAP && !cache.offsets.contains_key(&at_min)) {
+            cache.offsets.clear();
+            cache.now_min = now_min;
+        }
+        *cache.offsets.entry(at_min).or_insert_with(|| rune::LocalTime::at(ms).offset)
+    })
 }
 
 #[cfg(not(target_arch = "wasm32"))]

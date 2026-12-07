@@ -31,13 +31,14 @@ const NAME = Object.freeze({ size: 13, weight: "medium", lineHeight: 16, color: 
 
 // `choices.tsx` `Glyph`: the browser's own icon at 20 (16 in a menu), or the muted globe.
 function glyph(env, sourceId) {
-    const image = sourceId ? env.icon(sourceId) : null;
-    if (image != null) {
-        return ui.image({ image, w: 20, h: 20, fit: "contain", shrink: false });
-    }
-    return ui.row({ w: 20, h: 20, center: true, shrink: false }, [
+    const fallback = ui.row({ w: 20, h: 20, center: true, shrink: false }, [
         ui.icon("outline-globe", { size: 16, color: "icon-weak" }),
     ]);
+    const image = sourceId ? env.icon(sourceId) : null;
+    if (image != null) {
+        return ui.image({ image, w: 20, h: 20, fit: "contain", shrink: false }, fallback);
+    }
+    return fallback;
 }
 
 function messageText(message, props) {
@@ -82,9 +83,9 @@ function closeButton(env, view, key, label, press) {
         label,
         help: label,
         helpSide: "top",
-        onPress: view.Handler(() => {
+        onPress: () => {
             press();
-        }),
+        },
     });
 }
 
@@ -119,9 +120,9 @@ function bar(env, view, choices) {
                 variant: "contrast",
                 disabled: blocked,
                 loading: env.importing(first),
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.run(first);
-                }),
+                },
             }),
             ui.iconButton({
                 key: menuKey,
@@ -132,7 +133,7 @@ function bar(env, view, choices) {
                 help: env.I18n.T("signins.other"),
                 helpSide: "top",
                 menuTrigger: true,
-                onPress: view.Handler(async () => {
+                onPress: async () => {
                     const items = [];
                     for (let i = 1; i < choices.length; i++) {
                         items.push({ id: `choice-${i}`, title: choices[i].label, enabled: !blocked });
@@ -155,7 +156,7 @@ function bar(env, view, choices) {
                             env.run(choice);
                         }
                     }
-                }),
+                },
             }),
             closeButton(env, view, "browser-signins-dismiss", env.I18n.T("signins.dismiss"), env.decline),
         ]),
@@ -179,9 +180,9 @@ function card(env, view, choices) {
                 variant: "neutral",
                 disabled: blocked,
                 loading: env.importing(choice),
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.run(choice);
-                }),
+                },
             }),
         ]));
         if (i < choices.length - 1) {
@@ -203,27 +204,27 @@ function card(env, view, choices) {
             size: "small",
             variant: "ghost",
             disabled: blocked,
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.choose(choices[0]);
-            }),
+            },
         }),
         ui.button({
             key: "browser-signins-decline",
             text: env.I18n.T("signins.dismiss"),
             size: "small",
             variant: "ghost",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.decline();
-            }),
+            },
         }),
         ui.button({
             key: "browser-signins-settings",
             text: env.I18n.T("signins.more"),
             size: "small",
             variant: "ghost-muted",
-            onPress: view.Handler(() => {
+            onPress: () => {
                 env.more();
-            }),
+            },
         }),
     ]));
     return ui.col({ key: "browser-signins", role: "region", label: env.I18n.T("signins.title"), w: "full", maxW: 608, px: 24, pt: 48, gap: 12 }, items);

@@ -1,5 +1,5 @@
 //! Settings › Experimental (`settings/experimental/experimental.tsx`): Organize vertical sidebar,
-//! New question UI and Smooth timeline; then the host's Developer section (Rewind).
+//! New question UI, and Rune's own Readability, Styled menus (macOS) and Snooze tabs; then the host's Developer section (Rewind).
 
 use opencode_i18n::t;
 use opencode_ui::popup::PopupHost;
@@ -22,12 +22,17 @@ fn toggle_sidebar_sections(s: &mut dyn SettingsHost) {
     change_settings(s, |x| x.sidebar_sections = Some(!x.sidebar_sections()));
 }
 
-fn toggle_smooth_timeline(s: &mut dyn SettingsHost) {
-    change_settings(s, |x| x.smooth_timeline = Some(!x.smooth_timeline()));
+#[cfg(target_os = "macos")]
+fn toggle_styled_menus(s: &mut dyn SettingsHost) {
+    change_settings(s, |x| x.styled_menus = Some(!x.styled_menus()));
 }
 
 fn toggle_readability(s: &mut dyn SettingsHost) {
     change_settings(s, |x| x.readability = Some(!x.readability()));
+}
+
+fn toggle_snooze_tabs(s: &mut dyn SettingsHost) {
+    change_settings(s, |x| x.snooze_tabs = Some(!x.snooze_tabs()));
 }
 
 fn toggle_new_code_mode_timeline(s: &mut dyn SettingsHost) {
@@ -36,6 +41,9 @@ fn toggle_new_code_mode_timeline(s: &mut dyn SettingsHost) {
 
 fn toggle_new_navigation(s: &mut dyn SettingsHost, tx: &mut Tx) {
     let enable = !s.settings().new_navigation.enabled;
+    if enable && !s.settings().new_navigation.seeded {
+        s.migrate_new_navigation();
+    }
     change_settings(s, |x| {
         if enable && !x.new_navigation.seeded {
             x.new_navigation = crate::new_navigation::seed(
@@ -130,16 +138,6 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
             ),
         ),
         (
-            "settings-smooth-timeline",
-            setting(
-                p,
-                "settings-smooth-timeline",
-                t!("rune.settings.experimental.row.smoothTimeline.title"),
-                t!("rune.settings.experimental.row.smoothTimeline.description"),
-                switch(p, "smooth-timeline-switch", st.smooth_timeline()).on_press(|s: &mut H| toggle_smooth_timeline(s)),
-            ),
-        ),
-        (
             "settings-readability",
             setting(
                 p,
@@ -149,7 +147,28 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 switch(p, "readability-switch", st.readability()).on_press(|s: &mut H| toggle_readability(s)),
             ),
         ),
+        (
+            "settings-snooze-tabs",
+            setting(
+                p,
+                "settings-snooze-tabs",
+                t!("rune.settings.experimental.row.snoozeTabs.title"),
+                t!("rune.settings.experimental.row.snoozeTabs.description"),
+                switch(p, "snooze-tabs-switch", st.snooze_tabs()).on_press(|s: &mut H| toggle_snooze_tabs(s)),
+            ),
+        ),
     ]);
+    #[cfg(target_os = "macos")]
+    rows.push((
+        "settings-styled-menus",
+        setting(
+            p,
+            "settings-styled-menus",
+            t!("rune.settings.experimental.row.styledMenus.title"),
+            t!("rune.settings.experimental.row.styledMenus.description"),
+            switch(p, "styled-menus-switch", st.styled_menus()).on_press(|s: &mut H| toggle_styled_menus(s)),
+        ),
+    ));
     if !crate::question_composer_available() {
         rows.retain(|(id, _)| *id != "settings-question-composer");
     }

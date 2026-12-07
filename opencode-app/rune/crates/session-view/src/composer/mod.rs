@@ -3,6 +3,7 @@
 //! `+` attach button, and instant Send / Stop button with `stop_glyph_swap()`.
 
 pub mod attachments;
+mod field_menu;
 pub use opencode_runtime::composer_mode as mode;
 pub use opencode_ui::prompt_history as history;
 
@@ -33,15 +34,21 @@ pub const SHELL_PROMPT: TextStyle = TextStyle::new(13.0, 440.0).mono().lh(20.0).
 /// the timeline cuts to its end, where the message already stands.
 pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     if s.ends().at_end(session) {
-        tx.motion(opencode_ui::roll::SLIDE);
-        if s.smooth_timeline() {
+        if s.smooth_timeline() && !s.reduced_motion() {
+            // Clear any earlier `tx.instant()` (e.g. closing an open suggestion/history popover)
+            // and opt poll-driven sends (dictation, held-submit) into `SLIDE` motion.
+            tx.animated();
             tx.unclipped_flights();
         }
-        let gate = s.working_state().fades.pending_gate.clone();
+        tx.motion(opencode_ui::roll::SLIDE);
+        tx.follow_edge();
+        let gate = s.working_state().fades.launch(local);
         tx.launch_gated(from, format!("u-{local}/bubble"), gate);
     } else {
         // Re-attach follow immediately alongside the instant jump so a same-tick settle cannot
-        // snap back to the old scrolled-up anchor (`interaction.ts:183-199`).
+        // snap back to the old scrolled-up anchor (`interaction.ts:183-199`). The cut is one
+        // instant change, so nothing (the status line's match) flies across it.
+        tx.instant();
         s.ends_mut().set_at_end(session, true);
         tx.scroll_to_bottom_instant(format!("scroll-{session}"));
     }
@@ -50,11 +57,13 @@ pub fn land<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, 
 /// Like [`land`], but keeps a scrolled-up timeline where it is instead of jumping to the end.
 pub fn land_in_place<S: TimelineHost>(s: &mut S, session: &str, local: &str, from: &str, tx: &mut Tx) {
     if s.ends().at_end(session) {
-        tx.motion(opencode_ui::roll::SLIDE);
-        if s.smooth_timeline() {
+        if s.smooth_timeline() && !s.reduced_motion() {
+            tx.animated();
             tx.unclipped_flights();
         }
-        let gate = s.working_state().fades.pending_gate.clone();
+        tx.motion(opencode_ui::roll::SLIDE);
+        tx.follow_edge();
+        let gate = s.working_state().fades.launch(local);
         tx.launch_gated(from, format!("u-{local}/bubble"), gate);
     }
 }
@@ -97,9 +106,10 @@ pub fn is_stop_shortcut_tx(ev: &KeyEvent, tx: &Tx) -> bool {
     crate::keymap::Bind::Stop.matches_tx(ev, tx)
 }
 
-/// Ghost toolbar button shared by Desktop's agent/model/effort pickers.
+/// Ghost toolbar button shared by Desktop's agent/model/effort pickers (`button-v2` 13/20,
+/// `packages/ui/src/actions/button/button.css:17-18`, so `truncate_fade` keeps descenders clear).
 pub fn ghost(p: &Pal, key: &str, label: &str, chevron: bool, color: Color) -> El {
-    ghost_with(p, key, text(label.to_owned()).font(UI).color(color).truncate_fade(), chevron, false)
+    ghost_with(p, key, text(label.to_owned()).font(UI.lh(20.0)).color(color).truncate_fade(), chevron, false)
 }
 
 /// [`ghost`] around any label: `button-v2` ghost-muted at size normal (`button.css:41-44,
@@ -132,7 +142,7 @@ pub fn slash(p: &Pal, gap: f32) -> El {
     text("/").font(SLASH).color(p.icon_faint).ml((gap - 0.5).max(0.0) - 0.25).mr((gap - 0.5).max(0.0) - 0.34)
 }
 
-const SLASH: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+const SLASH: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 
 /// Default `+` attach button at the start of the toolbar (`⌘U`). The pickers start 4 after it
 /// (`ms-1`), the toolbar's 2 pt gap and its own 2.
@@ -141,7 +151,8 @@ pub fn attach_button<S: ComposerHost>(p: &Pal) -> El {
         .key("add")
         .role("button")
         .label_static(opencode_i18n::t!("ui.promptInput.add"))
-        .help(format!("{} {}", opencode_i18n::t!("ui.promptInput.add"), crate::keymap::Bind::Attach.label()))
+        .help(opencode_i18n::t!("ui.promptInput.add"))
+        .help_keys(crate::keymap::Bind::Attach.keycaps())
         .size(28.0, 28.0)
         .mr(2.0)
         .radius(6.0)
@@ -242,6 +253,18 @@ pub trait ComposerHost: TimelineHost {
     fn composer_shift_held(&self) -> bool {
         false
     }
+    /// Whether bare Alt/Option is currently held (for `Alt+Click` to `@`-mention an attachment,
+    /// `editor.tsx:990-1018`, `opencode#68157`).
+    fn composer_alt_held(&self) -> bool {
+        false
+    }
+    /// Attachment key (`inline_attachment_key` or `path_attachment_key`) highlighted in the open
+    /// `@` mentions popover, used to highlight that chip and dim the others (`editor.tsx:207`).
+    fn composer_active_attachment(&self) -> Option<String> {
+        None
+    }
+    /// Inserts an inline `@` mention pill for composer attachment `key` (`opencode#68157`).
+    fn composer_mention_attachment(&mut self, _key: &str, _tx: &mut Tx) {}
     fn composer_stop(&mut self, tx: &mut Tx);
 
     fn composer_attachments(&self) -> &[Attachment] {
@@ -254,6 +277,10 @@ pub trait ComposerHost: TimelineHost {
     /// Files pasted from the clipboard (Finder's ⌘C); true when the host attached them.
     fn composer_paste_files(&mut self, _files: &[std::path::PathBuf]) -> bool {
         false
+    }
+    /// Reads the clipboard into the composer (used by the native context-menu Paste item).
+    fn composer_request_paste(&mut self, tx: &mut Tx) {
+        tx.request_paste();
     }
     fn composer_pick_attachment(&mut self, _tx: &mut Tx) {}
 
@@ -334,7 +361,9 @@ pub trait ComposerHost: TimelineHost {
     fn composer_held_height(&self) -> Option<f32> {
         None
     }
-    fn composer_on_change(&mut self, _tx: &mut Tx) {}
+    fn composer_on_change(&mut self, tx: &mut Tx) {
+        tx.follow_edge();
+    }
     fn composer_set_hovered(&mut self, _hovered: bool) {}
     fn composer_on_key(&mut self, _ev: &KeyEvent, _tx: &mut Tx) -> bool {
         false
@@ -563,9 +592,11 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
         .min_h(if docked && s.composer_shell_mode() { 44.0 } else { 88.0 })
         // `rounded-xl` (`editor.tsx:254`): the app's `--radius-xl` is 0.625rem (`theme.css:50`).
         .corners([RADIUS; 4])
-        .on_hover_change(|s: &mut S, inside, tx: &mut Tx| {
+        // Never call window-wide `tx.instant()` here: when a multi-line composer shrinks on
+        // submit out from under a still pointer, `on_hover_change(false)` would wipe scroll
+        // `Slack` and snap the in-flight `SLIDE` launch; `effort-slot` already sets `INSTANT`.
+        .on_hover_change(|s: &mut S, inside, _: &mut Tx| {
             s.composer_set_hovered(inside);
-            tx.instant();
         });
     // A face with surfaces of its own keeps its shadows: no card under it and no clip over it.
     // Otherwise `--v2-elevation-raised` (`editor.tsx:248-251`): two drops, a 0.5 pt ring and
@@ -644,7 +675,14 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                             .fill(composer_fill(p).alpha(0.92))
                                             .child(text(gt.to_owned()).font(TextStyle::new(12.0, 440.0).lh(18.0)).color(ghost_color(kind)).truncate())
                                     });
-                                    col().key("editor-pad").w_full().pr(SCROLLBAR).child(
+                                    // While the field springs open to new lines its layout already
+                                    // holds them, so the scroll fade sees nothing hidden and the
+                                    // moving bottom edge would slice them: `prompt-clip` feathers
+                                    // that edge over the field's own 8 pt bottom padding, empty at
+                                    // rest. A node fades only its descendants (Rune's
+                                    // `paint/build/finish.rs`), so the fade sits on a wrapper; the
+                                    // ghost text beside it and the scroll bar stay whole.
+                                    col().key("editor-pad").w_full().pr(SCROLLBAR).child(col().key("prompt-clip").w_full().clip_fade_linear(0.0, 0.0, 0.0, 8.0).child(
                                         named_prompt(s, prompt_dir(
                                             crate::style::field(
                                                 s.composer_edit(),
@@ -670,6 +708,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                         .on_edit(S::composer_edit_mut)
                                         .pill_style(mention_pill_style(p))
                                         .on_pill_secondary(S::composer_on_pill_secondary)
+                                        .field_menu(field_menu::build::<S>, field_menu::pick::<S>)
                                         .on_input_change(S::composer_on_change)
                                         .on_input_key(S::composer_on_key)
                                         .on_input_paste(attachments::paste::<S>)
@@ -682,7 +721,7 @@ pub fn composer_in<S: ComposerHost>(s: &S, p: &Pal, scope: &str) -> El {
                                                 s.composer_send(tx);
                                             }
                                         }),
-                                    )
+                                    ))
                                     .children(ghost_overlay)
                                 },
                     )),

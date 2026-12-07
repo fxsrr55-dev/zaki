@@ -1,12 +1,12 @@
-//! Pure PsychoScript (JS) conversion, record-builder, async-bridge, snapshot-cache, and
+//! Pure PsychoScript (JS) conversion, record-builder, async-method, snapshot-cache, and
 //! resource-marshaling helpers shared across plugin services and hosts.
 
 #![forbid(unsafe_code)]
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 pub use rune_psychoscript::bridge::{DirectArgs, FnHandle, HostCtx, Key, Session, Val, ValHandle};
 pub use rune_psychoscript::{Completer, Data, Host, JsError, JsFn, JsObj, JsResult, JsVal, Record};
@@ -16,7 +16,7 @@ use crate::machines::{Item, Items, Ticket};
 
 // ---- Argument access abstraction --------------------------------------------------------------
 
-/// Uniform read-only argument list shared by sync (`DirectArgs`) and async (`&[Val]`) callbacks.
+/// Uniform read-only argument list shared by direct (`DirectArgs`) and slice (`&[Val]`) callbacks.
 pub trait JsArgs {
     fn arg(&self, index: usize) -> Val;
     fn arg_len(&self) -> usize;
@@ -62,136 +62,96 @@ pub fn method(
     name: &str,
     f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>) -> JsResult<Val> + 'static,
 ) {
-    let key = ctx.key(name);
     let func = ctx.new_local_fn(name, move |ctx, args| f(ctx, args).map_err(|e| e.to_val(ctx)));
-    ctx.obj_set(obj, key, func);
+    ctx.obj_set_str(obj, name, func);
 }
 
-/// Attaches an async Promise-returning method `name` directly onto `obj` during [`Host`] setup.
-pub fn host_async_method(
-    host: &mut Host<'_>,
-    obj: Val,
-    name: &str,
-    f: impl Fn(&mut HostCtx<'_>, Vec<Val>, Completer) -> JsResult<()> + 'static,
-) -> JsResult<()> {
-    let func = host.async_function(name, f)?;
-    let ctx = host.ctx();
-    let key = ctx.key(name);
-    ctx.obj_set(obj, key, func);
+const ASYNC_TRACK_JS: &str = r#"
+return (function(inner, begin, end) {
+  return function() {
+    begin();
+    let settled = false;
+    function finish() {
+      if (!settled) { settled = true; end(); }
+    }
+    try {
+      const p = inner.apply(this, arguments);
+      if (p && typeof p.then === "function") {
+        p.then(finish, finish);
+      } else {
+        finish();
+      }
+      return p;
+    } catch (e) {
+      finish();
+      throw e;
+    }
+  };
+});
+"#;
+
+#[derive(Clone)]
+struct AsyncTracker {
+    wrap: JsFn,
+    begin: JsFn,
+    end: JsFn,
+}
+
+/// Installs a per-VM counter tracking in-flight host async Promises created via
+/// [`tracked_async_fn`] / [`async_method`] until they settle.
+pub fn install_async_tracker(ctx: &mut HostCtx<'_>, count: Arc<AtomicU32>) -> JsResult<()> {
+    let wrap_val = crate::chunk::eval(ctx, "=opencode.async_track", ASYNC_TRACK_JS)?;
+    let wrap = JsFn::pin(ctx, wrap_val)
+        .ok_or_else(|| JsError::runtime("failed to pin async tracker wrapper"))?;
+    let inc = count.clone();
+    let begin_val = ctx.new_local_fn("async_track.begin", move |_, _| {
+        inc.fetch_add(1, Ordering::Relaxed);
+        Ok(Val::UNDEFINED)
+    });
+    let begin = JsFn::pin(ctx, begin_val)
+        .ok_or_else(|| JsError::runtime("failed to pin async tracker begin"))?;
+    let end_val = ctx.new_local_fn("async_track.end", move |_, _| {
+        let mut cur = count.load(Ordering::Relaxed);
+        while cur > 0 {
+            match count.compare_exchange_weak(cur, cur - 1, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(next) => cur = next,
+            }
+        }
+        Ok(Val::UNDEFINED)
+    });
+    let end = JsFn::pin(ctx, end_val)
+        .ok_or_else(|| JsError::runtime("failed to pin async tracker end"))?;
+    ctx.set_user_data(AsyncTracker { wrap, begin, end });
     Ok(())
 }
 
-type AsyncHandler = Rc<dyn Fn(&mut HostCtx<'_>, &[Val], Completer) -> JsResult<()>>;
-
-/// Per-VM async Promise bridge stored in `Session` user data so [`async_method`] can create
-/// Promise-returning methods from any `&mut HostCtx` without needing `&mut Host`.
-#[derive(Clone)]
-struct AsyncBridge {
-    bridge_fn: ValHandle,
-    handlers: Rc<RefCell<Vec<AsyncHandler>>>,
-}
-
-/// Installs the per-VM async bridge (idempotent). Called automatically by
-/// [`crate::contribs::register_modules`]. Returns the internal bridge JS function `Val`.
-pub fn init_async_bridge(host: &mut Host<'_>) -> JsResult<Val> {
-    if let Some(existing) = host.ctx().get_user_data::<AsyncBridge>() {
-        return Ok(host.ctx().get_val(existing.bridge_fn));
+/// Creates a host async function wrapped with the VM's in-flight Promise tracker when installed.
+pub fn tracked_async_fn(
+    ctx: &mut HostCtx<'_>,
+    name: &str,
+    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
+) -> JsResult<Val> {
+    let raw = ctx.async_fn(name, move |ctx, args, done| f(ctx, args, done).map_err(|e| e.to_val(ctx)));
+    if !ctx.is_fn(raw) {
+        return Err(JsError::runtime("failed to wrap async host function"));
     }
-    let handlers: Rc<RefCell<Vec<AsyncHandler>>> = Rc::default();
-    let dispatch = handlers.clone();
-    let bridge_val = host.async_function("__asyncBridge", move |ctx, args, done| {
-        let Some(slot) = args.first().and_then(|v| v.as_u32()) else {
-            return Err(JsError::runtime("async bridge missing handler slot"));
-        };
-        let handler = dispatch
-            .borrow()
-            .get(slot as usize)
-            .cloned()
-            .ok_or_else(|| JsError::runtime("async bridge handler missing"))?;
-        handler(ctx, &args[1..], done)
-    })?;
-    let ctx = host.ctx();
-    let bridge_fn = ctx.pin_val(bridge_val);
-    ctx.set_user_data(AsyncBridge { bridge_fn, handlers });
-    Ok(bridge_val)
+    let Some(tracker) = ctx.get_user_data::<AsyncTracker>() else {
+        return Ok(raw);
+    };
+    let args = [raw, tracker.begin.val(ctx), tracker.end.val(ctx)];
+    call_fn_val(ctx, tracker.wrap.val(ctx), Val::UNDEFINED, &args)
 }
 
-/// Attaches an async Promise-returning method `name` to `obj` from any `&mut HostCtx` (requires
-/// [`init_async_bridge`] or [`crate::contribs::register_modules`] to have run on this VM).
+/// Attaches an async Promise-returning host method `name` directly onto JS object `obj`.
 pub fn async_method(
     ctx: &mut HostCtx<'_>,
     obj: Val,
     name: &str,
-    f: impl Fn(&mut HostCtx<'_>, &[Val], Completer) -> JsResult<()> + 'static,
+    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, Completer) -> JsResult<()> + 'static,
 ) -> JsResult<()> {
-    let bridge = ctx.get_user_data::<AsyncBridge>().ok_or_else(|| {
-        JsError::runtime("async_method requires init_async_bridge(host) during VM setup")
-    })?;
-    let bridge_val = ctx.get_val(bridge.bridge_fn);
-    async_method_with(ctx, bridge_val, obj, name, f)
-}
-
-/// Like [`async_method`], taking an explicit `bridge_fn` returned by [`init_async_bridge`].
-pub fn async_method_with(
-    ctx: &mut HostCtx<'_>,
-    bridge_fn: Val,
-    obj: Val,
-    name: &str,
-    f: impl Fn(&mut HostCtx<'_>, &[Val], Completer) -> JsResult<()> + 'static,
-) -> JsResult<()> {
-    let bridge = ctx.get_user_data::<AsyncBridge>().ok_or_else(|| {
-        JsError::runtime("async_method_with requires init_async_bridge(host) during VM setup")
-    })?;
-    let slot = {
-        let mut list = bridge.handlers.borrow_mut();
-        let idx = list.len() as u32;
-        list.push(Rc::new(f));
-        idx
-    };
-    let pinned_bridge = JsVal::pin(ctx, bridge_fn)
-        .ok_or_else(|| JsError::runtime("async_method_with: failed to pin bridge function"))?;
-    let key = ctx.key(name);
-    let func = ctx.new_local_fn(name, move |ctx, args| {
-        let mut call_args = Vec::with_capacity(args.len() + 1);
-        call_args.push(Val::from(slot));
-        for i in 0..args.len() {
-            call_args.push(args.get(i));
-        }
-        let target = pinned_bridge.val(ctx);
-        ctx.call_fn_val(target, Val::UNDEFINED, &call_args)
-    });
-    ctx.obj_set(obj, key, func);
-    Ok(())
-}
-
-/// Attaches a method `name` on `obj` that forwards to an existing Promise-returning `async_fn`
-/// with optional fixed leading arguments `prefix` (e.g. a handle id).
-pub fn bind_async_method(
-    ctx: &mut HostCtx<'_>,
-    obj: Val,
-    name: &str,
-    async_fn: Val,
-    prefix: &[Val],
-) -> JsResult<()> {
-    let pinned_fn = JsVal::pin(ctx, async_fn)
-        .ok_or_else(|| JsError::runtime("bind_async_method: failed to pin async_fn"))?;
-    let pinned_prefix: Vec<JsVal> = prefix
-        .iter()
-        .map(|&v| JsVal::pin(ctx, v).ok_or_else(|| JsError::runtime("bind_async_method: failed to pin prefix arg")))
-        .collect::<JsResult<_>>()?;
-    let key = ctx.key(name);
-    let func = ctx.new_local_fn(name, move |ctx, args| {
-        let mut call_args = Vec::with_capacity(pinned_prefix.len() + args.len());
-        for p in &pinned_prefix {
-            call_args.push(p.val(ctx));
-        }
-        for i in 0..args.len() {
-            call_args.push(args.get(i));
-        }
-        let target = pinned_fn.val(ctx);
-        ctx.call_fn_val(target, Val::UNDEFINED, &call_args)
-    });
-    ctx.obj_set(obj, key, func);
+    let func = tracked_async_fn(ctx, name, f)?;
+    ctx.obj_set_str(obj, name, func);
     Ok(())
 }
 
@@ -230,13 +190,7 @@ pub fn data_to_val(ctx: &mut HostCtx<'_>, d: &Data) -> Val {
 
 /// Extracts raw bytes from a JS `Uint8Array` / `ArrayBuffer` OR a UTF-8 JS `string`.
 pub fn bytes_of(ctx: &HostCtx<'_>, v: Val) -> Option<Vec<u8>> {
-    if let Some(bytes) = ctx.as_bytes(v) {
-        return Some(bytes.to_vec());
-    }
-    if let Some(s) = ctx.as_str(v) {
-        return Some(s.as_bytes().to_vec());
-    }
-    ctx.to_string_lossy(v).map(String::into_bytes)
+    ctx.as_bytes(v).or_else(|| ctx.as_str(v).map(String::into_bytes))
 }
 
 /// Creates a JS `Uint8Array` holding a copy of `bytes`.
@@ -252,7 +206,7 @@ pub fn arg_val(args: impl JsArgs, index: usize) -> Val {
 
 pub fn arg_str(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResult<String> {
     let v = args.arg(index);
-    ctx.to_string_lossy(v)
+    ctx.as_str(v)
         .ok_or_else(|| JsError::type_error(format!("argument {} must be a string, got {}", index + 1, ctx.type_name(v))))
 }
 
@@ -261,7 +215,7 @@ pub fn arg_opt_str(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResu
     if v.is_nullish() {
         return Ok(None);
     }
-    ctx.to_string_lossy(v)
+    ctx.as_str(v)
         .map(Some)
         .ok_or_else(|| JsError::type_error(format!("argument {} must be a string, got {}", index + 1, ctx.type_name(v))))
 }
@@ -393,7 +347,7 @@ pub fn arg_str_vec(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResu
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
         let item = ctx.array_get(v, i).unwrap_or(Val::UNDEFINED);
-        let s = ctx.to_string_lossy(item).ok_or_else(|| {
+        let s = ctx.as_str(item).ok_or_else(|| {
             JsError::type_error(format!("argument {}[{}] must be a string, got {}", index + 1, i, ctx.type_name(item)))
         })?;
         out.push(s);
@@ -401,23 +355,78 @@ pub fn arg_str_vec(ctx: &HostCtx<'_>, args: impl JsArgs, index: usize) -> JsResu
     Ok(out)
 }
 
-// ---- Snapshot cache & deep copy ---------------------------------------------------------------
+// ---- Snapshot cache ---------------------------------------------------------------------------
 
 #[derive(Default)]
 struct Snapshots(HashMap<String, (u64, JsObj)>);
 
-/// The record in `slot` built from `stamp`: `build` runs only when `stamp` moved, and the script
-/// receives its own deep copy of the pinned object (reusing pre-interned keys without re-hashing
-/// strings), so mutations by the script never corrupt the cached copy.
+/// Recursively freezes a host-built snapshot value in place using native `HostCtx::obj_freeze`
+/// (zero JS evaluation, immune to tampered JS globals). Returns `false` if any reachable node is
+/// a byte buffer/typed array, exceeds depth 8, or cannot be frozen.
+fn deep_freeze(ctx: &mut HostCtx<'_>, val: Val, depth: usize) -> bool {
+    if !val.is_obj_ref() {
+        return true;
+    }
+    if depth >= 8 || ctx.is_bytes(val) {
+        return false;
+    }
+    if ctx.obj_is_frozen(val) {
+        return true;
+    }
+    if !ctx.obj_freeze(val) {
+        return false;
+    }
+    let mut children = Vec::new();
+    if ctx.is_array(val) {
+        let Some(len) = ctx.array_len(val) else {
+            return false;
+        };
+        for i in 0..len {
+            if let Some(item) = ctx.array_get(val, i)
+                && item.is_obj_ref()
+            {
+                children.push(item);
+            }
+        }
+    } else {
+        ctx.obj_for_each(val, |_, item| {
+            if item.is_obj_ref() {
+                children.push(item);
+            }
+        });
+    }
+    for child in children {
+        if !deep_freeze(ctx, child, depth + 1) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Returns `val` directly for frozen objects, or a fresh mutable outer array over the cached
+/// frozen elements when `val` is an array so callers can `.sort()` / `.reverse()` / `.push()`
+/// list snapshots without mutating shared cached state.
+fn return_snapshot(ctx: &mut HostCtx<'_>, val: Val) -> Val {
+    let Some(len) = ctx.array_len(val) else {
+        return val;
+    };
+    let mut elems = Vec::with_capacity(len);
+    for i in 0..len {
+        elems.push(ctx.array_get(val, i).unwrap_or(Val::UNDEFINED));
+    }
+    ctx.new_array_from(&elems)
+}
+
+/// The record in `slot` built from `stamp`: `build` runs only when `stamp` moved, deeply
+/// freezing the result once on cache miss so object cache hits return the pinned value in O(1)
+/// with zero copying (and array cache hits shallow-copy only the outer array over frozen items)
+/// while preventing scripts from mutating shared cached state.
 pub fn snapshot(
     ctx: &mut HostCtx<'_>,
     slot: &str,
     stamp: u64,
     build: impl FnOnce(&mut HostCtx<'_>) -> JsResult<Val>,
 ) -> JsResult<Val> {
-    if ctx.with_user_data::<Snapshots, _>(|_| ()).is_none() {
-        ctx.set_user_data(Snapshots::default());
-    }
     let hit = ctx
         .with_user_data::<Snapshots, _>(|s| {
             s.0.get(slot)
@@ -427,58 +436,28 @@ pub fn snapshot(
         .flatten();
     if let Some(kept) = hit {
         let val = kept.val(ctx);
-        return Ok(deep_copy(ctx, val));
+        return Ok(return_snapshot(ctx, val));
     }
     let built = build(ctx)?;
+    if !built.is_obj_ref() || !deep_freeze(ctx, built, 0) || !ctx.obj_is_frozen(built) {
+        ctx.with_user_data_mut::<Snapshots, _>(|s| {
+            s.0.remove(slot);
+        });
+        return Ok(return_snapshot(ctx, built));
+    }
     let Some(pinned) = JsObj::pin(ctx, built) else {
-        ctx.with_user_data_mut::<Snapshots, _>(|s| { s.0.remove(slot); });
-        return Ok(built);
+        ctx.with_user_data_mut::<Snapshots, _>(|s| {
+            s.0.remove(slot);
+        });
+        return Ok(return_snapshot(ctx, built));
     };
-    ctx.with_user_data_mut::<Snapshots, _>(|s| {
+    ctx.with_user_data_or_default::<Snapshots, _>(|s| {
         if s.0.len() >= 256 {
             s.0.clear();
         }
         s.0.insert(slot.to_owned(), (stamp, pinned));
     });
-    Ok(deep_copy(ctx, built))
-}
-
-/// Deep-copies plain JS objects, arrays, and byte arrays up to 8 levels deep using pre-interned keys.
-pub fn deep_copy(ctx: &mut HostCtx<'_>, v: Val) -> Val {
-    deep_copy_inner(ctx, v, 0)
-}
-
-fn deep_copy_inner(ctx: &mut HostCtx<'_>, v: Val, depth: usize) -> Val {
-    if depth >= 8 || !v.is_obj_ref() || ctx.is_fn(v) {
-        return v;
-    }
-    if let Some(bytes) = ctx.as_bytes(v) {
-        let copy = bytes.to_vec();
-        return ctx.new_bytes(&copy);
-    }
-    if let Some(len) = ctx.array_len(v) {
-        let mut items = Vec::with_capacity(len);
-        for i in 0..len {
-            items.push(ctx.array_get(v, i).unwrap_or(Val::UNDEFINED));
-        }
-        let out = ctx.new_array(len);
-        for item in items {
-            let copied = deep_copy_inner(ctx, item, depth + 1);
-            ctx.array_push(out, copied);
-        }
-        return out;
-    }
-    if ctx.is_object(v) {
-        let mut fields = Vec::new();
-        ctx.obj_for_each(v, |name, val| fields.push((name.to_owned(), val)));
-        let out = ctx.new_object(fields.len());
-        for (name, val) in fields {
-            let copied = deep_copy_inner(ctx, val, depth + 1);
-            ctx.obj_set_str(out, &name, copied);
-        }
-        return out;
-    }
-    v
+    Ok(return_snapshot(ctx, built))
 }
 
 // ---- JSON, Data, ServerResource, Hashing, URI, UUID -------------------------------------------
@@ -492,12 +471,8 @@ pub fn json_to_val(ctx: &mut HostCtx<'_>, v: &serde_json::Value) -> Val {
         J::Number(n) => Val::num(n.as_f64().unwrap_or(0.0)),
         J::String(s) => ctx.new_str(s),
         J::Array(items) => {
-            let arr = ctx.new_array(items.len());
-            for item in items {
-                let elem = json_to_val(ctx, item);
-                ctx.array_push(arr, elem);
-            }
-            arr
+            let vals: Vec<Val> = items.iter().map(|item| json_to_val(ctx, item)).collect();
+            ctx.new_array_from(&vals)
         }
         J::Object(fields) => {
             let obj = ctx.new_object(fields.len());
@@ -530,57 +505,81 @@ pub struct Resource {
 }
 
 /// Converts a [`Resource`]'s current state into a JS `ServerResource` object, caching the decoded
-/// text and JSON/items in the VM once per generation.
-pub fn resource_value(ctx: &mut HostCtx<'_>, r: &mut Resource) -> JsResult<Val> {
+/// text and JSON/items in the VM once per payload generation. When `adopted` is `true` and the
+/// materialized `items` array pins cleanly in the VM, drops the duplicate Rust `Body::items`
+/// payload immediately; un-adopted VMs (such as tentative hot-reload setup) never clobber the
+/// adopted VM's pin or consume `Body::items`.
+pub fn resource_value(ctx: &mut HostCtx<'_>, r: &mut Resource, adopted: bool) -> JsResult<Val> {
     let (status, error) = match &r.ticket {
         Ticket::Empty | Ticket::Loading { .. } => ("loading", None),
         Ticket::Ready { .. } => ("ready", None),
         Ticket::Failed { error, .. } => ("error", Some(error.as_str())),
     };
-    let generation = r.ticket.body().map_or(0, |b| b.generation);
-    let out = record(ctx, 5, |o| {
-        o.str("status", status);
-        o.opt_str("error", error);
-        o.int("generation", generation);
-    });
-    let Some(body) = r.ticket.body() else {
+    let Some((generation, payload_generation, has_items, items_dropped)) =
+        r.ticket.body().map(|b| (b.generation, b.payload_generation, b.has_items, b.has_items && b.items.is_none()))
+    else {
+        let out = record(ctx, 5, |o| {
+            o.str("status", status);
+            o.opt_str("error", error);
+            o.int("generation", 0);
+        });
         let k = ctx.key("text");
         let empty = ctx.new_str("");
         ctx.obj_set(out, k, empty);
         return Ok(out);
     };
     let vm_id = ctx.vm_id();
-    let (text_val, decoded_val) = match &r.value {
-        Some((g, text, decoded))
-            if *g == body.generation
+    let hit = matches!(
+        &r.value,
+        Some((pg, text, decoded))
+            if *pg == payload_generation
                 && decoded.vm_id() == vm_id
-                && text.as_ref().is_none_or(|t| t.vm_id() == vm_id) =>
-        {
+                && text.as_ref().is_none_or(|t| t.vm_id() == vm_id)
+    );
+    // Another VM already pinned and dropped `body.items` (e.g. tentative hot-reload VM calling
+    // `Server.Resource` during setup): report loading without allocating `out` or clobbering `r.value`.
+    if !hit && items_dropped {
+        return Ok(record(ctx, 3, |o| {
+            o.str("status", "loading");
+            o.int("generation", 0);
+            o.str("text", "");
+        }));
+    }
+    let out = record(ctx, 5, |o| {
+        o.str("status", status);
+        o.opt_str("error", error);
+        o.int("generation", generation);
+    });
+    let (text_val, decoded_val) = match &r.value {
+        Some((_, text, decoded)) if hit => {
             (text.as_ref().map_or(Val::UNDEFINED, |t| t.val(ctx)), decoded.val(ctx))
         }
         _ => {
-            let (tv, text_pin) = if body.items.is_some() {
+            let Some(body) = r.ticket.body() else {
+                return Ok(out);
+            };
+            let (tv, text_pin) = if body.has_items {
                 (Val::UNDEFINED, None)
             } else {
                 let s = ctx.new_str(&body.text);
-                (s, JsVal::pin(ctx, s))
+                (s, adopted.then(|| JsVal::pin(ctx, s)).flatten())
             };
             let dv = match &body.items {
                 Some(items) => {
-                    let pair = ctx.new_array(2);
                     let list_val = items_value(ctx, &items.list);
                     let rest_val = json_to_val(ctx, &items.rest);
-                    ctx.array_push(pair, list_val);
-                    ctx.array_push(pair, rest_val);
-                    pair
+                    ctx.new_array_from(&[list_val, rest_val])
                 }
                 None => match serde_json::from_str::<serde_json::Value>(&body.text) {
                     Ok(v) => json_to_val(ctx, &v),
                     Err(_) => Val::NULL,
                 },
             };
-            if let Some(pin) = JsVal::pin(ctx, dv) {
-                r.value = Some((body.generation, text_pin, pin));
+            if adopted && let Some(pin) = JsVal::pin(ctx, dv) {
+                r.value = Some((payload_generation, text_pin, pin));
+                if has_items && let Some(body_mut) = r.ticket.body_mut() {
+                    body_mut.items = None;
+                }
             }
             (tv, dv)
         }
@@ -589,7 +588,7 @@ pub fn resource_value(ctx: &mut HostCtx<'_>, r: &mut Resource) -> JsResult<Val> 
         let k = ctx.key("text");
         ctx.obj_set(out, k, text_val);
     }
-    if body.items.is_some() && ctx.array_len(decoded_val) == Some(2) {
+    if has_items && ctx.array_len(decoded_val) == Some(2) {
         let items = ctx.array_get(decoded_val, 0).unwrap_or(Val::NULL);
         let json = ctx.array_get(decoded_val, 1).unwrap_or(Val::NULL);
         let (k_items, k_json) = (ctx.key("items"), ctx.key("json"));
@@ -627,19 +626,20 @@ pub fn split_items(text: &str) -> Option<Items> {
 }
 
 fn items_value(ctx: &mut HostCtx<'_>, items: &[Item]) -> Val {
-    let list = ctx.new_array(items.len());
-    for item in items {
-        let entry = record(ctx, 4, |e| {
-            e.str("id", &item.id);
-            e.str("kind", &item.kind);
-            if let Some(at) = item.created {
-                e.num("created", at);
-            }
-            e.str("text", &item.text);
-        });
-        ctx.array_push(list, entry);
-    }
-    list
+    let entries: Vec<Val> = items
+        .iter()
+        .map(|item| {
+            record(ctx, 4, |e| {
+                e.str("id", &item.id);
+                e.str("kind", &item.kind);
+                if let Some(at) = item.created {
+                    e.num("created", at);
+                }
+                e.str("text", &item.text);
+            })
+        })
+        .collect();
+    ctx.new_array_from(&entries)
 }
 
 /// A memo version hash off a JS value.
@@ -649,7 +649,7 @@ pub fn version_hash(ctx: &HostCtx<'_>, v: Val) -> u64 {
         (1u8, b).hash(&mut h);
     } else if let Some(n) = v.as_f64() {
         (2u8, n.to_bits()).hash(&mut h);
-    } else if let Some(s) = ctx.to_string_lossy(v) {
+    } else if let Some(s) = ctx.as_str(v) {
         (3u8, s.as_bytes()).hash(&mut h);
     } else {
         0u8.hash(&mut h);

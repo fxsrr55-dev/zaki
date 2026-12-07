@@ -5,8 +5,8 @@ const ui = require("@opencode/ui");
 
 const view = {};
 
-// Preferences > Updates: Release notes, desktop opt-in Install updates on quit (opencode#66501),
-// and Check for updates with the one action the state offers.
+// Preferences > Updates: Release notes, desktop automatic checks (opencode#68277), macOS/Windows
+// opt-in Install updates on quit (opencode#66501), and Check for updates.
 view.section = function (i18n, v, input) {
     const rows = [
         ui.settingsRow(
@@ -19,12 +19,32 @@ view.section = function (i18n, v, input) {
                 key: "release-notes-switch",
                 label: i18n.T("releaseNotes.title"),
                 checked: input.releaseNotes,
-                onChange: v.Handler((event) => {
+                onChange: (event) => {
                     input.toggle(event.checked === true);
-                }),
+                },
             })
         ),
     ];
+    if (input.showAutoCheck) {
+        rows.push(
+            ui.settingsRow(
+                {
+                    id: "settings-auto-check",
+                    title: i18n.T("autoCheck.title"),
+                    description: i18n.T("autoCheck.description"),
+                },
+                ui.switch({
+                    key: "auto-check-switch",
+                    label: i18n.T("autoCheck.title"),
+                    disabled: input.autoCheckDisabled,
+                    checked: input.autoCheckDisabled ? false : input.autoCheck,
+                    onChange: (event) => {
+                        input.toggleAutoCheck(event.checked === true);
+                    },
+                })
+            )
+        );
+    }
     if (input.showInstallOnQuit) {
         rows.push(
             ui.settingsRow(
@@ -38,9 +58,9 @@ view.section = function (i18n, v, input) {
                     label: i18n.T("installOnQuit.title"),
                     disabled: input.installOnQuitDisabled,
                     checked: input.installOnQuitDisabled ? false : input.installOnQuit,
-                    onChange: v.Handler((event) => {
+                    onChange: (event) => {
                         input.toggleInstallOnQuit(event.checked === true);
-                    }),
+                    },
                 })
             )
         );
@@ -56,7 +76,7 @@ view.section = function (i18n, v, input) {
                 key: "check-updates-button",
                 text: i18n.T(input.label),
                 disabled: !input.enabled,
-                onPress: v.Handler(input.run),
+                onPress: input.run,
             })
         )
     );
@@ -87,9 +107,9 @@ view.highlights = function (i18n, v, input) {
                         w: current ? 32 : 12,
                         h: 24,
                         align: "center",
-                        onPress: v.Handler(() => {
+                        onPress: () => {
                             input.go(i);
-                        }),
+                        },
                     },
                     [ui.box({ w: "full", h: 2, radius: 1, fill: current ? strong : weak })]
                 )
@@ -131,13 +151,13 @@ view.highlights = function (i18n, v, input) {
         text: i18n.T(last ? "releaseNotes.action.getStarted" : "releaseNotes.action.next"),
         size: "large",
         autofocus: true,
-        onPress: v.Handler(() => {
+        onPress: () => {
             if (last) {
                 input.close();
             } else {
                 input.go(index + 1);
             }
-        }),
+        },
     };
     if (last) {
         primaryProps.variant = "contrast";
@@ -150,7 +170,7 @@ view.highlights = function (i18n, v, input) {
                 text: i18n.T("releaseNotes.action.hideFuture"),
                 variant: "ghost",
                 size: "small",
-                onPress: v.Handler(input.disable),
+                onPress: input.disable,
             }),
         ]),
     ];

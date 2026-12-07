@@ -156,7 +156,9 @@ const QUESTION = Object.freeze({
     dir: "auto",
 });
 
-const FULL = Object.freeze({ w: "full" });
+const PROMPT_ROW = Object.freeze({ w: "full", justify: "end" });
+// Matches the timeline's user bubble container (`min(82%, 64ch)`, `message-part.css`).
+const BUBBLE_SLOT = Object.freeze({ w: "82%", justify: "end" });
 const PROMPT = Object.freeze({ w: "full", align: "end", hoverGroup: true });
 const BUBBLE = Object.freeze({
     key: "btw-question",
@@ -229,10 +231,13 @@ function prompt(env, view, id, info, agent, model, stamp) {
     }
     const tip = I18n.T(copied ? "copied" : "copyMessage");
     const question = info.question;
+    // Column container lets wrapped text constrain along the cross axis (matching
+    // `session-view`'s `user_bubble`), whereas a `row` keeps non-shrinking text on one line.
     return ui.col(PROMPT, { key: `btw-prompt-${id}` }, [
-        ui.row(FULL, [
-            ui.spacer(),
-            ui.row(BUBBLE, [ui.text(question, QUESTION)]),
+        ui.row(PROMPT_ROW, [
+            ui.row(BUBBLE_SLOT, [
+                ui.col(BUBBLE, [ui.text(question, QUESTION)]),
+            ]),
         ]),
         ui.row(PROMPT_FOOTER, [
             ui.spacer(),
@@ -241,10 +246,10 @@ function prompt(env, view, id, info, agent, model, stamp) {
                 "btw-copy-question",
                 copied,
                 tip,
-                view.Handler(() => {
+                () => {
                     env.System.CopyText(question);
                     markCopied(env, id, "question", question);
-                })
+                }
             ),
         ]),
     ]);
@@ -279,10 +284,10 @@ function answered(env, view, id, answer, agent, model, duration) {
                 "btw-copy-answer",
                 copied,
                 I18n.T(copied ? "copied" : "copy"),
-                view.Handler(() => {
+                () => {
                     env.System.CopyText(answer);
                     markCopied(env, id, "answer", answer);
-                })
+                }
             ),
         ]),
     ];
@@ -320,9 +325,9 @@ function failed(env, view, session, id, failure) {
                 text: I18n.T("retry"),
                 variant: "outline",
                 size: "small",
-                onPress: view.Handler(() => {
+                onPress: () => {
                     env.retry(session, id);
-                }),
+                },
             }),
         ]),
     ]);

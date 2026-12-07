@@ -127,6 +127,17 @@ function synced(env, directory, items) {
 // Drops cached reads for `service` at `directory` (or every directory when `directory` is null/empty)
 // so open popovers, drawers, and dialogs refresh on live SSE updates
 // (`packages/gui-plugins/src/details/server-panel.tsx:787-795`, `packages/client/src/solid/data.ts:1539, 1602-1606`).
+// Their parsed items stay on show, marked refreshing, until the new answer lands.
+function isOpen(env) {
+    return (
+        env.Popover.IsOpen("main") ||
+        env.Popover.IsOpen("list") ||
+        env.mcp.Dialog.IsOpen("mcp-error") ||
+        env.Layout.PanelState("main") === "visible" ||
+        env.Layout.Narrow()
+    );
+}
+
 lists.invalidate = function (env, service, directory) {
     const prefix = PATHS[service];
     if (prefix == null) {
@@ -134,14 +145,15 @@ lists.invalidate = function (env, service, directory) {
     }
     const target = directory != null && directory !== "" ? prefix + lists.location(env, directory) : prefix;
     env.Server.Invalidate(target);
-    if (target === prefix) {
-        for (const key of Object.keys(env.state.parsed)) {
-            if (key.startsWith(prefix)) {
-                delete env.state.parsed[key];
-            }
+    let touched = false;
+    for (const [key, cached] of Object.entries(env.state.parsed)) {
+        if (target === prefix ? key.startsWith(prefix) : key === target) {
+            cached.refreshing = true;
+            touched = true;
         }
-    } else {
-        delete env.state.parsed[target];
+    }
+    if (touched && isOpen(env)) {
+        env.redraw();
     }
 };
 
@@ -154,13 +166,19 @@ lists.read = function (env, service, directory) {
         paths[directory] = path;
     }
     const res = env.Server.Resource(path, env.state.opens);
+    const cached = env.state.parsed[path];
     if (res.status === "error") {
+        delete env.state.parsed[path];
         return [{ kind: "failed" }, res.generation];
     }
     if (res.status === "loading" && res.generation === 0) {
+        // `Server.Invalidate` dropped the read, so it loads again from nothing: the rows it showed
+        // stay until the new answer lands rather than blinking to "Loading".
+        if (cached && cached.refreshing) {
+            return [{ kind: "ready", items: cached.items }, cached.generation];
+        }
         return [{ kind: "loading" }, 0];
     }
-    const cached = env.state.parsed[path];
     if (cached && cached.generation === res.generation) {
         return [{ kind: "ready", items: cached.items }, res.generation];
     }
@@ -509,9 +527,9 @@ function mcpDot(env, view, item, directory) {
             h: 16,
             m: -5,
             center: true,
-            onPress: view.Handler(() => {
+            onPress: () => {
                 mcp.dispatch(env.mcp, directory, { type: "error.opened", name: item.name, error: failure });
-            }),
+            },
         },
         [dot(item.status, null)]
     );
@@ -565,13 +583,13 @@ function mcpRow(env, view, item, directory, key, mt, compact) {
             status: item.status,
         });
     }
-    const follow = view.Handler(() => {
+    const follow = () => {
         if (failure) {
             mcp.dispatch(env.mcp, directory, { type: "error.opened", name: item.name, error: failure });
             return;
         }
         change(item.status === "needs_auth" || disabled);
-    });
+    };
     // Below 640 points every MCP row stands 44 tall, 8 in above and below.
     const props = { key, mt, hover: pending ? null : "surface-hover", onPress: follow };
     const trailing =
@@ -584,9 +602,9 @@ function mcpRow(env, view, item, directory, key, mt, compact) {
                       key: `details-switch-${item.name}`,
                       checked: !disabled,
                       disabled: pending,
-                      onChange: view.Handler((event) => {
+                      onChange: (event) => {
                           change(event.checked === true);
-                      }),
+                      },
                   }),
               ]);
     return ui.row(compact ? MCP_ROW_COMPACT : MCP_ROW, props, [
@@ -619,14 +637,14 @@ function itemRow(env, view, service, item, directory, placement, first) {
             key,
             mt,
             // A skill opens its SKILL.md in a side tab; the popover closes as it does.
-            onPress: view.Handler(() => {
+            onPress: () => {
                 if (item.path) {
                     env.Links.Open({ href: item.path });
                 }
                 if (placement.kind === "flyout") {
                     env.Popover.Close();
                 }
-            }),
+            },
         },
         [ui.icon("file-document", ICON), name]
     );
@@ -647,9 +665,9 @@ function footer(env, view, service, empty, directory, placement) {
                 "plus",
                 env.I18n.T(`setup.${service}`),
                 minH,
-                view.Handler(() => {
+                () => {
                     configAction(env, service, directory, true);
-                }),
+                },
                 state != null && state.status === "opening"
             )
         );
@@ -664,9 +682,9 @@ function footer(env, view, service, empty, directory, placement) {
         glyph,
         words,
         minH,
-        view.Handler(() => {
+        () => {
             configAction(env, service, directory, false);
-        }),
+        },
         config != null && config.status === "opening"
     );
     rows.push(
@@ -684,10 +702,10 @@ function footer(env, view, service, empty, directory, placement) {
                 "mcp",
                 env.I18n.T("mcp.manage"),
                 minH,
-                view.Handler(() => {
+                () => {
                     env.Popover.Close();
                     env.Commands.Run("mcp.toggle");
-                })
+                }
             )
         );
     }
@@ -728,9 +746,10 @@ function body(env, view, service, load, directory, placement) {
                         radius: 4,
                         hover: "surface-hover",
                         hoverTransition: "instant",
-                        onPress: view.Handler(() => {
+                        onPress: () => {
                             env.Server.Invalidate("/api/");
-                        }),
+                            env.redraw();
+                        },
                     },
                     [label(env.I18n.T("retry"))]
                 ),

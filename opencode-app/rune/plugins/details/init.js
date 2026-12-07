@@ -7,8 +7,8 @@
 
 const plugin = require("@opencode/plugin");
 const ui = require("@opencode/ui");
-const lists = require("@self/lists");
-const mcp = require("@self/mcp");
+const lists = require("./lists");
+const mcp = require("./mcp");
 
 // What the app's session header keeps at its end for its popovers to hang from (Desktop's
 // `Popover.Anchor`, 12 from the end, 10 down, 28 tall).
@@ -68,6 +68,8 @@ module.exports = plugin.defineWindow((ctx) => {
         signIn: { current: null },
         location: (directory) => lists.location(env, directory),
         servers: (json) => lists.servers(json),
+        // Every location's `/api/mcp`, keeping what the lists show until it reads again.
+        invalidate: () => lists.invalidate(env, "mcp", null),
         redraw,
     };
     env = {
@@ -133,6 +135,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     state.actions[key] = { status: "idle", issued: action.attempt };
                 }
             }
+            redraw();
         }
         Popover.Toggle({
             id: "main",
@@ -211,7 +214,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             press: "surface-press",
                             hoverTransition: "instant",
                             fill: open ? "surface-press" : null,
-                            onPress: view.Handler(toggle),
+                            onPress: toggle,
                         },
                         [ui.icon("window-analytics", { size: 16, color: open ? "icon-base" : "icon-weak" })]
                     ),
@@ -356,10 +359,11 @@ module.exports = plugin.defineWindow((ctx) => {
                             radius: 4,
                             hover: "surface-hover",
                             hoverTransition: "instant",
-                            onPress: view.Handler(() => {
+                            onPress: () => {
                                 state.opens += 1;
+                                redraw();
                                 Layout.OpenDrawerView(I18n.T(service), { service });
-                            }),
+                            },
                         },
                         [
                             ui.icon(lists.icon(service), { size: 16, color: "icon-weak" }),

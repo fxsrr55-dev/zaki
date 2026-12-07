@@ -72,8 +72,8 @@ impl PickerHost for App {
         // A valid list can still be incomplete while a provider starts. Opening the picker is
         // a chance to ask again, without polling a genuinely empty server at rest.
         let selected = self.selection().model;
-        if self.live() && (self.composer_ext.pickers.models.is_empty() || (!selected.id.is_empty()
-            && !self.composer_ext.pickers.models.iter().any(|m| m.id == selected.id && m.provider == selected.provider))) {
+        if self.live() && (self.composer_ext.pickers.catalog.models.is_empty() || (!selected.id.is_empty()
+            && !self.composer_ext.pickers.catalog.models.iter().any(|m| m.id == selected.id && m.provider == selected.provider))) {
             crate::connect::picker_reads::refresh(self);
         } else {
             crate::connect::picker_reads::ensure_active(
@@ -104,24 +104,20 @@ impl PickerHost for App {
             Route::Session { id, .. } => self.session(id).map(|s| s.directory.as_str()).filter(|d| !d.is_empty()),
             _ => Some(self.draft_dir()).filter(|d| !d.is_empty()),
         };
-        let accounts = self
-            .integrations(dir)
-            .and_then(|list| list.iter().find(|i| i.id == CONSOLE_INTEGRATION))
-            .map(|i| {
-                let creds = i.accounts();
-                if creds.first().is_some_and(|c| c.method == "oauth") {
-                    creds
-                        .into_iter()
-                        .filter(|c| c.method == "oauth")
-                        .map(|c| WorkspaceAccount { id: c.id.clone(), label: c.label.clone() })
-                        .collect()
-                } else {
-                    Vec::new()
-                }
-            })
-            .unwrap_or_default();
+        let creds = self.integrations(dir)?.iter().find(|i| i.id == CONSOLE_INTEGRATION)?.accounts();
+        let active = creds.first()?;
+        let workspace = active.label.clone();
+        let accounts = if active.method == "oauth" {
+            creds
+                .iter()
+                .filter(|c| c.method == "oauth")
+                .map(|c| WorkspaceAccount { id: c.id.clone(), label: c.label.clone() })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Some(WorkspaceHeaderInfo {
-            workspace: group.workspace.clone(),
+            workspace,
             accounts,
             has_go: group.has_go(),
             go_usage: self.plugins.go_usage(),
@@ -143,7 +139,7 @@ impl PickerHost for App {
         crate::plugin_host::run_command(self, "usage.view", tx);
     }
     fn picker_now_ms(&self) -> i64 {
-        *self.now_ms
+        self.now_minute_ms()
     }
 
     fn picker_model_actions(&self) -> Vec<ModelAction> {
@@ -233,10 +229,11 @@ impl App {
         if !confirmed.model.id.is_empty() {
             self.composer_ext.pickers.confirm_switched(sid, &confirmed.model);
         }
+        let show_agent = self.settings.show_agent || self.session(sid).is_some_and(|s| s.parent.is_some());
         let pickers = &self.composer_ext.pickers;
-        let agent = pickers.effective_agent(&confirmed.agent);
+        let agent = pickers.effective_agent(&confirmed.agent, show_agent);
         let landed = pickers.selections.get(sid).is_some_and(|held| {
-            let resolved = pickers.resolve_selection(held.clone(), false);
+            let resolved = pickers.resolve_selection(held.clone());
             resolved.agent == agent && same_model(&resolved.model, &confirmed.model)
         });
         if landed {

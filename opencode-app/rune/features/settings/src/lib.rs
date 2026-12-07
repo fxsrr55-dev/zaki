@@ -15,6 +15,7 @@ mod interface_mode;
 mod mode_card;
 mod navigation_mode;
 pub mod new_navigation;
+pub mod row_layout;
 pub mod jobs;
 pub mod pages;
 mod rows;
@@ -106,10 +107,16 @@ pub struct Settings {
     pub tab_groups: Option<bool>,
     /// Experimental › Sidebar sections (`rune.settings`): opt-in.
     pub sidebar_sections: Option<bool>,
-    /// Smooth timeline motion (`smoothTimelineV2`, default false). Read [`Settings::smooth_timeline`].
+    /// Appearance › Smooth timeline motion (`smoothTimelineV2`, default true). Read [`Settings::smooth_timeline`].
     pub smooth_timeline: Option<bool>,
     /// High-readability timeline (`readability`, default false): calibrated contrast, prose measure, and tuned typography.
     pub readability: Option<bool>,
+    /// Experimental › Styled menus (`styledMenus`, macOS, default false): draw in-window `menu-v2`
+    /// popups instead of native `NSMenu`s.
+    pub styled_menus: Option<bool>,
+    /// Experimental › Snooze tabs (`snoozeTabs`, Rune's own, off by default): a tab's menu puts it
+    /// away for a while and it comes back on its own (`apps/desktop/src/shell/tabs/snooze`).
+    pub snooze_tabs: Option<bool>,
     /// Flatten Code Mode scripts into native rows (`newCodeModeTimeline`, `opencode#67515`).
     pub new_code_mode_timeline: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
@@ -166,6 +173,8 @@ pub struct Settings {
     pub background_activity: BackgroundActivity,
     pub turn_diffs: bool,
     pub wrap_code_blocks: bool,
+    /// Preferences › Timeline › Scroll to bottom on submit (Rune's own `scrollToBottomOnSubmit`).
+    pub scroll_to_bottom_on_submit: bool,
     /// Preferences › Timeline › Open file links in (Rune's own `fileLinks`).
     pub file_links: FileLinks,
     /// Experimental › New navigation (`settings.v3` -> `navigation`, `opencode#67793`).
@@ -203,6 +212,8 @@ impl Default for Settings {
             sidebar_sections: None,
             smooth_timeline: None,
             readability: None,
+            styled_menus: None,
+            snooze_tabs: None,
             new_code_mode_timeline: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
@@ -230,6 +241,7 @@ impl Default for Settings {
             background_activity: BackgroundActivity::default(),
             turn_diffs: false,
             wrap_code_blocks: false,
+            scroll_to_bottom_on_submit: true,
             file_links: FileLinks::default(),
             new_navigation: new_navigation::NavigationSettings::default(),
         }
@@ -247,6 +259,8 @@ impl Settings {
             if let Some(on) = self.sidebar_sections { m.insert("sidebarSections".into(), json!(on)); }
             if let Some(on) = self.smooth_timeline { m.insert("smoothTimelineV2".into(), json!(on)); }
             if let Some(on) = self.readability { m.insert("readability".into(), json!(on)); }
+            if let Some(on) = self.styled_menus { m.insert("styledMenus".into(), json!(on)); }
+            if let Some(on) = self.snooze_tabs { m.insert("snoozeTabs".into(), json!(on)); }
             if let Some(on) = self.new_code_mode_timeline { m.insert("newCodeModeTimeline".into(), json!(on)); }
         }
         v
@@ -262,9 +276,6 @@ impl Settings {
     pub fn tab_groups(&self) -> bool {
         self.tab_groups.unwrap_or(false)
     }
-
-    /// Experimental › Smooth timeline (deliveries, text reveals, rolling counts): off unless turned on.
-
 
     fn to_json_base(&self) -> Value {
         json!({
@@ -306,8 +317,9 @@ impl Settings {
             "backgroundActivity": self.background_activity.name(),
             "showTurnDiffs": self.turn_diffs,
             "wrapCodeBlocks": self.wrap_code_blocks,
+            "scrollToBottomOnSubmit": self.scroll_to_bottom_on_submit,
             "fileLinks": self.file_links.name(),
-            "navigation": self.new_navigation.to_json(),
+            "newNavigation": self.new_navigation.to_json(),
         })
     }
 
@@ -352,6 +364,8 @@ impl Settings {
             sidebar_sections: v["sidebarSections"].as_bool(),
             smooth_timeline: v["smoothTimelineV2"].as_bool(),
             readability: v["readability"].as_bool(),
+            styled_menus: v["styledMenus"].as_bool(),
+            snooze_tabs: v["snoozeTabs"].as_bool(),
             new_code_mode_timeline: v["newCodeModeTimeline"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: v["terminal"]["marks"]
@@ -405,14 +419,24 @@ impl Settings {
             background_activity: BackgroundActivity::parse(v["backgroundActivity"].as_str()),
             turn_diffs: v["showTurnDiffs"].as_bool().unwrap_or(false),
             wrap_code_blocks: v["wrapCodeBlocks"].as_bool().unwrap_or(false),
+            scroll_to_bottom_on_submit: v["scrollToBottomOnSubmit"].as_bool().unwrap_or(d.scroll_to_bottom_on_submit),
             file_links: FileLinks::parse(v["fileLinks"].as_str()),
-            new_navigation: new_navigation::NavigationSettings::from_json(&v["navigation"]),
+            new_navigation: new_navigation::NavigationSettings::from_json(
+                if v["newNavigation"].is_object() { &v["newNavigation"] } else { &v["navigation"] },
+            ),
         }
     }
 
     /// Experimental › Organize vertical sidebar › Consolidated (`navigationPrototype`, `settings/model.tsx`).
     pub fn navigation_prototype(&self) -> bool {
-        self.sidebar_organize.effective() == Organize::Consolidated
+        !self.new_navigation_enabled() && self.sidebar_organize.effective() == Organize::Consolidated
+    }
+
+    /// Search lives on Home and the sidebar has no Search button: Consolidated prototype, or New
+    /// navigation's Sessions mode (`settings/model.tsx:659`, `opencode#67795`).
+    pub fn home_search(&self) -> bool {
+        self.navigation_prototype()
+            || (self.new_navigation_enabled() && self.new_navigation.mode == crate::new_navigation::NavMode::Sessions)
     }
 
     /// The navigation prototype's List, else Tabs (`navigation`, `settings/model.tsx`).
