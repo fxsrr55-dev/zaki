@@ -19,8 +19,9 @@ mod labels;
 pub mod codemode;
 mod view;
 
-pub use codemode::{script_output_for_blocks, script_output_for_steps};
-pub use view::{block_row, calls, events as events_row, file_run_head_is_card, group, group_disclosure_key, subagent as subagent_row, thoughts};
+pub use codemode::{output_after_from_script, script_output_for_blocks, script_output_for_steps, script_placement_locs};
+pub use labels::{Label, label};
+pub use view::{block_row, calls, calls_row, events as events_row, file_run_head_is_card, group, group_disclosure_key, subagent as subagent_row, thought_row, thoughts};
 
 use opencode_kit::model::{Assistant, Attachment, Notice, Part, ToolStatus};
 
@@ -54,10 +55,10 @@ pub struct ToolRef<'a> {
 /// One step inside a group, or on its own row.
 #[derive(Debug)]
 pub enum Step<'a> {
-    Thought { msg: &'a str, index: usize, body: &'a str, secs: Option<i64>, took_ms: Option<i64>, started: i64 },
+    Thought { msg: &'a str, index: usize, body: &'a str, took_ms: Option<i64>, started: i64 },
     Tool { id: &'a str, name: &'a str, title: &'a str, status: &'a ToolStatus, files: &'a [Attachment], input: &'a serde_json::Value, metadata: &'a serde_json::Value },
     /// A synthetic tool call or script error flattened from a Code Mode `execute` part (`opencode#67341`).
-    Synthetic(Box<codemode::SyntheticTool>),
+    Synthetic(std::rc::Rc<codemode::SyntheticTool>),
     Notice(&'a Notice),
     Text { body: &'a str },
     Change { msg: &'a str, script: &'a str, index: usize, file: &'a serde_json::Value },
@@ -66,8 +67,7 @@ pub enum Step<'a> {
 impl<'a> Step<'a> {
     fn thought(msg: &'a str, index: usize, body: &'a str, started: i64, completed: Option<i64>) -> Self {
         let took_ms = completed.filter(|_| started > 0).map(|c| (c - started).max(0));
-        let secs = took_ms.map(|ms| (ms as f64 / 1000.0).round() as i64);
-        Step::Thought { msg, index, body, secs, took_ms, started }
+        Step::Thought { msg, index, body, took_ms, started }
     }
 
     /// Tool fields when `self` is either `Step::Tool` or `Step::Synthetic`.
@@ -81,7 +81,7 @@ impl<'a> Step<'a> {
 }
 
 /// How calls on their own row draw.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Calls {
     /// One call as itself.
     One,
@@ -92,7 +92,7 @@ pub enum Calls {
 }
 
 /// Which sub-item inside a transcript entry/part a [`Loc`] names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LocKind {
     Direct,
     Notice,
@@ -103,7 +103,7 @@ pub enum LocKind {
 }
 
 /// Where a group's step comes from so virtual rows reconstruct it without re-folding the turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Loc {
     pub entry: u32,
     pub part: u32,
@@ -132,10 +132,10 @@ impl Loc {
                 Step::Change { msg: &a.id, script: id, index: idx as usize, file: rules::script_change_at(name, status, metadata, idx as usize)? }
             }
             (Part::Tool { id, status, metadata, files, .. }, LocKind::FlattenedCall(idx)) => {
-                Step::Synthetic(Box::new(codemode::resolve_execute_part(id, status, metadata, files, Some(idx), script_diffs)?))
+                Step::Synthetic(codemode::resolve_shared_part(id, status, metadata, files, Some(idx), script_diffs)?)
             }
             (Part::Tool { id, status, metadata, files, .. }, LocKind::FlattenedError) => {
-                Step::Synthetic(Box::new(codemode::resolve_execute_part(id, status, metadata, files, None, script_diffs)?))
+                Step::Synthetic(codemode::resolve_shared_part(id, status, metadata, files, None, script_diffs)?)
             }
             (Part::Tool { id, name, title, status, input, files, metadata }, _) => Step::Tool { id, name, title, status, files, input, metadata },
             _ => return None,
@@ -151,20 +151,20 @@ pub enum Block<'a> {
     Text { key: String, body: &'a str, msg: usize, part: usize, live: bool },
     /// Background shells started together, or reporting back one after another, as one events
     /// row (`groupContent`'s `events`, `groupNotices`): "Started 2 shells".
-    Events { key: String, steps: Vec<Step<'a>> },
+    Events { key: String, steps: Vec<Step<'a>>, at: Vec<Loc> },
     /// One subagent event, a call or a report, on a row of its own (`groupContent`'s
     /// `subagent`, anomalyco/opencode#64017); `at` locates its step directly inside the turn.
     Subagent { key: String, step: Step<'a>, at: Loc },
     /// A question call, once answered, dismissed or failed (`question_row`).
-    Question { id: &'a str, status: &'a ToolStatus, input: &'a serde_json::Value, metadata: &'a serde_json::Value },
+    Question { id: &'a str, status: &'a ToolStatus, input: &'a serde_json::Value, metadata: &'a serde_json::Value, at: Loc },
     /// Thoughts on a row of their own, one after another with nothing between (`groupContent`'s
     /// `thought`): Thinking separately, or (`live`) the row that stands at the end of a running
     /// turn in place of the status line (`TimelineRow.Thinking`): the thought the model is
     /// writing after the finished ones it follows (`before`), or the finished thoughts the turn
     /// ends on. Its key is its first thought's, so a thought joining it keeps the row.
-    Thought { key: String, steps: Vec<Step<'a>>, live: bool },
+    Thought { key: String, steps: Vec<Step<'a>>, at: Vec<Loc>, live: bool },
     /// Calls on their own row (their kind shows separately).
-    Calls { key: String, kind: Calls, steps: Vec<Step<'a>> },
+    Calls { key: String, kind: Calls, steps: Vec<Step<'a>>, at: Vec<Loc> },
 }
 
 /// Whether every step is a thought, or every step a notice: notices never join a run of
@@ -194,22 +194,22 @@ pub fn notice_row_key(n: &Notice, detail: &Detail) -> String {
 /// group's last steps, or the row of thoughts last pushed (`trailingThoughts`,
 /// `projection.ts:632-637`), and the key they stood under. A live thought row keeps the
 /// activity group's key (`c-`) it becomes when a call follows, and the group keeps it after.
-fn take_tail<'a>(out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>) -> (Vec<Step<'a>>, Option<String>) {
+fn take_tail<'a>(out: &mut Vec<Block<'a>>, group: &mut Vec<Step<'a>>, at: &mut Vec<Loc>, key: &mut Option<String>) -> (Vec<Step<'a>>, Vec<Loc>, Option<String>) {
     if group.is_empty() {
         if !matches!(out.last(), Some(Block::Thought { live: false, .. })) {
-            return (Vec::new(), key.take());
+            return (Vec::new(), Vec::new(), key.take());
         }
         return match out.pop() {
-            Some(Block::Thought { key: k, steps, .. }) => (steps, Some(k)),
-            _ => (Vec::new(), key.take()),
+            Some(Block::Thought { key: k, steps, at: locs, .. }) => (steps, locs, Some(k)),
+            _ => (Vec::new(), Vec::new(), key.take()),
         };
     }
     let from = group.iter().rposition(|s| !matches!(s, Step::Thought { .. })).map_or(0, |i| i + 1);
-    at.truncate(from);
+    let tail_at = at.split_off(from);
     let tail = group.split_off(from);
     // Only a group of thoughts alone hands its key on; one a call remains in keeps it.
     let kept = if from == 0 { key.take() } else { None };
-    (tail, kept)
+    (tail, tail_at, kept)
 }
 
 /// Whether a live thought row stands at the end of a running turn in place of the status line
@@ -223,12 +223,12 @@ pub fn live_thinking_shows(detail: &Detail) -> bool {
 /// Whether the turn `messages` end on ends in thoughts: its last part that shows is a thought,
 /// with only empty words, hidden calls or a run's end after it. A read of the last parts, not
 /// a fold of the turn, for the status line each poll asks about (`working::thinking`).
-pub fn ends_in_thought(messages: &[opencode_kit::model::Message]) -> bool {
+pub fn ends_in_thought(messages: &[opencode_kit::model::Message], detail: &Detail) -> bool {
     use opencode_kit::model::{Message, NoticeKind};
     for m in messages.iter().rev() {
         let a = match m {
             Message::Assistant(a) => a,
-            Message::Notice(n) if n.kind == NoticeKind::Idle => continue,
+            Message::Notice(n) if n.kind == NoticeKind::Idle || crate::detail::notice_placement(n, detail) == Placement::Hidden => continue,
             _ => return false,
         };
         for part in a.parts.iter().rev() {
@@ -301,11 +301,11 @@ pub fn fold_with_flags<'a>(
         }
     };
     // An events block joins the one before it only while nothing came between.
-    let push_event = |out: &mut Vec<Block<'a>>, key: String, step: Step<'a>| {
+    let push_event = |out: &mut Vec<Block<'a>>, key: String, step: Step<'a>, loc: Loc| {
         let notice = matches!(step, Step::Notice(_));
         match out.last_mut() {
-            Some(Block::Events { steps, .. }) if events_of_notices(steps) == notice => steps.push(step),
-            _ => out.push(Block::Events { key, steps: vec![step] }),
+            Some(Block::Events { steps, at: locs, .. }) if events_of_notices(steps) == notice => { steps.push(step); locs.push(loc); }
+            _ => out.push(Block::Events { key, steps: vec![step], at: vec![loc] }),
         }
     };
     let last = entries.iter().rposition(|e| matches!(e, Entry::Step(_)));
@@ -324,7 +324,7 @@ pub fn fold_with_flags<'a>(
                         at.push(Loc { entry: mi as u32, part: 0, kind: LocKind::Notice });
                     } else {
                         flush(&mut out, &mut group, &mut at, &mut key);
-                        push_event(&mut out, notice_row_key(n, detail), Step::Notice(n));
+                        push_event(&mut out, notice_row_key(n, detail), Step::Notice(n), Loc { entry: mi as u32, part: 0, kind: LocKind::Notice });
                     }
                     continue;
                 }
@@ -341,7 +341,7 @@ pub fn fold_with_flags<'a>(
             Entry::Skip | Entry::Idle => continue,
             Entry::Step(a) => *a,
         };
-        let live_msg = live && Some(mi) == last;
+        let live_msg = live && Some(mi) == last && a.completed.is_none();
         // Keys count each kind apart, as the server's ordinals do: a thought arriving or
         // showing up in a refetched copy doesn't re-key the answer beside it.
         let (mut texts, mut thoughts) = (0, 0);
@@ -404,11 +404,12 @@ pub fn fold_with_flags<'a>(
                             }
                             continue;
                         }
-                        let (mut steps, _kept) = take_tail(&mut out, &mut group, &mut at, &mut key);
+                        let (mut steps, mut locs, _kept) = take_tail(&mut out, &mut group, &mut at, &mut key);
                         flush(&mut out, &mut group, &mut at, &mut key);
                         steps.push(step);
+                        locs.push(Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) });
                         let key = thought_row_key(&steps);
-                        out.push(Block::Thought { key, steps, live: true });
+                        out.push(Block::Thought { key, steps, at: locs, live: true });
                         continue;
                     }
                     if text.trim().is_empty() {
@@ -428,28 +429,29 @@ pub fn fold_with_flags<'a>(
                         }
                         // A thought right after a row of thoughts joins it (`projection.ts:956-988`).
                         _ if group.is_empty() && matches!(out.last(), Some(Block::Thought { live: false, .. })) => {
-                            if let Some(Block::Thought { steps, .. }) = out.last_mut() {
+                            if let Some(Block::Thought { steps, at: locs, .. }) = out.last_mut() {
                                 steps.push(step);
+                                locs.push(Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) });
                             }
                         }
                         _ => {
                             flush(&mut out, &mut group, &mut at, &mut key);
-                            out.push(Block::Thought { key: format!("th-{}-{n}", a.id), steps: vec![step], live: false });
+                            out.push(Block::Thought { key: format!("th-{}-{n}", a.id), steps: vec![step], at: vec![Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Thought(n as u32) }], live: false });
                         }
                     }
                 }
                 Part::Tool { id, name, title, status, input, files, metadata } => {
-                    if name == "execute" && let Some(flat_parts) = codemode::flatten_execute_parts(id, status, metadata, files, script_diffs, execute_block) {
-                        let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.into_iter().partition(|p| !p.id.ends_with(":error"));
+                    if name == "execute" && let Some(flat_parts) = codemode::shared_execute_parts(id, status, metadata, files, script_diffs, execute_block) {
+                        let (calls, errors): (Vec<_>, Vec<_>) = flat_parts.iter().cloned().partition(|p| !p.id.ends_with(":error"));
                         for p in calls {
                             let loc_kind = p.id.rsplit(":call:").next().and_then(|s| s.parse::<u32>().ok()).map_or(LocKind::Direct, LocKind::FlattenedCall);
-                            place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(Box::new(p)), loc_kind);
+                            place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(p), loc_kind);
                         }
                         if script_diffs {
                             place_changes(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), (&a.id, id, name, status, metadata));
                         }
                         for p in errors {
-                            place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(Box::new(p)), LocKind::FlattenedError);
+                            place_tool(&mut out, &mut group, &mut at, &mut key, detail, (mi, pi), Step::Synthetic(p), LocKind::FlattenedError);
                         }
                         continue;
                     }
@@ -467,7 +469,7 @@ pub fn fold_with_flags<'a>(
                     if rule.alone {
                         if !matches!(status, ToolStatus::Pending | ToolStatus::Running) {
                             flush(&mut out, &mut group, &mut at, &mut key);
-                            out.push(Block::Question { id, status, input, metadata });
+                            out.push(Block::Question { id, status, input, metadata, at: Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Direct } });
                         }
                         continue;
                     }
@@ -481,19 +483,14 @@ pub fn fold_with_flags<'a>(
         }
     }
     // When Thinking stands apart (Separate), the trailing thoughts read as a live Thinking row.
-    // When Grouped (default), the unified status lane (`WordMorph`) rolls Working <-> Thinking
-    // with the live heading in one slot — never double-stacking a second row above Working.
-    let separate_live = live && detail.placement(Category::Thinking) == Placement::Separate;
-    let (tail, _kept) = if separate_live { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), None) };
-    if live && detail.placement(Category::Thinking) == Placement::Grouped && all_thoughts(&group) {
-        group.clear();
-        at.clear();
-        key = None;
-    }
+    // When Grouped (default), the unified status lane (`TurnTail`) owns and expands the trailing
+    // thoughts in place, so they never duplicate inside the activity group above it.
+    let live_thinking = live && live_thinking_shows(detail);
+    let (tail, tail_at, _kept) = if live_thinking { take_tail(&mut out, &mut group, &mut at, &mut key) } else { (Vec::new(), Vec::new(), None) };
     flush(&mut out, &mut group, &mut at, &mut key);
-    if !tail.is_empty() {
+    if !tail.is_empty() && detail.placement(Category::Thinking) == Placement::Separate {
         let key = thought_row_key(&tail);
-        out.push(Block::Thought { key, steps: tail, live: true });
+        out.push(Block::Thought { key, steps: tail, at: tail_at, live: true });
     }
     out
 }
@@ -542,14 +539,16 @@ fn place_tool<'a>(
         }
         _ if rule.layout == rules::Layout::Event => {
             flush(out, group, at, key);
+            let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
             let notice = matches!(step, Step::Notice(_));
             match out.last_mut() {
-                Some(Block::Events { steps, .. }) if events_of_notices(steps) == notice => steps.push(step),
-                _ => out.push(Block::Events { key: format!("c-ev-{id}"), steps: vec![step] }),
+                Some(Block::Events { steps, at: locs, .. }) if events_of_notices(steps) == notice => { steps.push(step); locs.push(loc); }
+                _ => out.push(Block::Events { key: format!("c-ev-{id}"), steps: vec![step], at: vec![loc] }),
             }
         }
         _ => {
             flush(out, group, at, key);
+            let loc = Loc { entry: mi as u32, part: pi as u32, kind: loc_kind };
             let kind = if grouped_read(&step) {
                 Calls::Reads
             } else if !failed && file_tool(&step) {
@@ -558,8 +557,8 @@ fn place_tool<'a>(
                 Calls::One
             };
             match out.last_mut() {
-                Some(Block::Calls { kind: k, steps, .. }) if *k == kind && kind != Calls::One => steps.push(step),
-                _ => out.push(Block::Calls { key: format!("p-{id}"), kind, steps: vec![step] }),
+                Some(Block::Calls { kind: k, steps, at: locs, .. }) if *k == kind && (kind == Calls::Files || (kind == Calls::Reads && steps.first().map(source_call_id) == Some(source_call_id(&step)))) => { steps.push(step); locs.push(loc); }
+                _ => out.push(Block::Calls { key: format!("p-{id}"), kind, steps: vec![step], at: vec![loc] }),
             }
         }
     }
@@ -596,9 +595,10 @@ fn place_changes<'a>(
             let key = key.take().unwrap_or_else(|| String::from("c-"));
             out.push(Block::Group { key, steps: std::mem::take(group), at: std::mem::take(at) });
         }
+        let loc = Loc { entry: mi as u32, part: pi as u32, kind: LocKind::Change(k as u32) };
         match out.last_mut() {
-            Some(Block::Calls { kind: Calls::Files, steps, .. }) => steps.push(step),
-            _ => out.push(Block::Calls { key: format!("p-{msg}-{id}-f{k}"), kind: Calls::Files, steps: vec![step] }),
+            Some(Block::Calls { kind: Calls::Files, steps, at: locs, .. }) => { steps.push(step); locs.push(loc); }
+            _ => out.push(Block::Calls { key: format!("p-{msg}-{id}-f{k}"), kind: Calls::Files, steps: vec![step], at: vec![loc] }),
         }
     }
 }
@@ -687,52 +687,7 @@ pub fn tool_title(name: &str) -> &str {
     }
 }
 
-/// The label of a group with no calls and no work that runs on (`usedLabel`):
-/// `ui.messagePart.tools.used` ("Used {count} {title}") over its thoughts, split around its
-/// count and title as Desktop splits it, or "Updates" alone for notices and commentary (in
-/// `before`).
-#[derive(Debug, PartialEq)]
-pub struct Label {
-    pub count: Option<usize>,
-    pub title: String,
-    /// The words before the count, between it and the title, and after the title.
-    pub before: String,
-    pub between: String,
-    pub after: String,
-    /// The whole label, as its button names it.
-    pub text: String,
-}
 
-impl Label {
-    pub fn text(&self) -> String {
-        self.text.clone()
-    }
-
-    /// `ui.messagePart.tools.used` for `count` and `title`, cut where its count and title stand.
-    fn used(count: usize, title: String) -> Label {
-        let text = opencode_i18n::plural!("ui.messagePart.tools.used", count, tools = title);
-        let at = text.find(&title).unwrap_or(text.len());
-        let before = text[..at].trim();
-        let after = text.get(at + title.len()..).unwrap_or("").trim().to_owned();
-        let digits = count.to_string();
-        match before.find(&digits) {
-            Some(n) => Label { count: Some(count), before: before[..n].trim().to_owned(), between: before[n + digits.len()..].trim().to_owned(), after, title, text },
-            None => Label { count: None, before: before.to_owned(), between: String::new(), after, title, text },
-        }
-    }
-}
-
-/// "Used 2 Thoughts", or "Updates" (`usedLabel`). Thoughts one after another count as one, as
-/// they show (`activity-label.ts:23-25`).
-pub fn label(steps: &[Step]) -> Label {
-    let is_thought = |s: &Step| matches!(s, Step::Thought { .. });
-    let thoughts = steps.iter().enumerate().filter(|(i, s)| is_thought(s) && !(*i > 0 && is_thought(&steps[i - 1]))).count();
-    if thoughts == 0 {
-        let updates = opencode_i18n::t!("ui.messagePart.context.updates");
-        return Label { count: None, title: String::new(), before: updates.into(), between: String::new(), after: String::new(), text: updates.into() };
-    }
-    Label::used(thoughts, opencode_i18n::plural!("ui.messagePart.context.thought", thoughts))
-}
 
 /// How long something took, as Desktop counts it (`ui.message.duration.*`): "3s",
 /// "1m 5s", "1h 2m".
@@ -783,6 +738,12 @@ fn file_like(st: &Step) -> bool {
 fn named_skill(st: &Step) -> bool {
     st.tool_ref().is_some_and(|t| t.name == "skill" && *t.status != ToolStatus::Error && codemode::repeat_count_of(t.metadata).is_none())
         && call(st).is_some_and(|c| crate::tools::skill_name(&c).is_some())
+}
+
+fn source_call_id<'a>(st: &'a Step<'a>) -> Option<&'a str> {
+    st.tool_ref()
+        .filter(|t| t.metadata["fromExecute"].as_bool() == Some(true))
+        .and_then(|t| t.metadata["sourceCallID"].as_str().filter(|s| !s.is_empty()))
 }
 
 
