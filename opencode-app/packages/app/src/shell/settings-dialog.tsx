@@ -1343,7 +1343,14 @@ function FastField() {
 function AttemptsField() {
   const infinite = usePlatform().infinite
   const [attempts, setAttempts] = createSignal(15)
-  onMount(() => void infinite?.getOptions().then((options) => setAttempts(options.attempts)))
+  const [forever, setForever] = createSignal(false)
+  const [note, setNote] = createSignal<string>()
+  onMount(() =>
+    void infinite?.getOptions().then((options) => {
+      setAttempts(options.attempts)
+      setForever(options.rotateForever === true)
+    }),
+  )
 
   const save = async (value: string) => {
     const options = await infinite?.getOptions()
@@ -1353,18 +1360,52 @@ function AttemptsField() {
     if (kept) setAttempts(kept.attempts)
   }
 
+  const toggleForever = async (next: boolean) => {
+    const options = await infinite?.getOptions()
+    if (!options) return
+    const kept = await infinite?.setOptions({ ...options, rotateForever: next })
+    setForever(kept?.rotateForever === true)
+    setNote(next ? "Auto-rotate will keep trying new IPs until one succeeds." : undefined)
+  }
+
+  const stopForever = async () => {
+    if (!infinite) return
+    const options = await infinite.getOptions()
+    const kept = await infinite.setOptions({ ...options, rotateForever: false })
+    setForever(kept.rotateForever === true)
+    const stopped = await infinite.stop()
+    setNote(stopped.message || "Stopped continuous rotation and turned the option off.")
+  }
+
   return (
-    <label class="flex items-center gap-2 text-12-regular text-v2-text-text-muted">
-      <input
-        type="number"
-        min="15"
-        max="50"
-        class={field.replace("w-full", "w-20")}
-        value={attempts()}
-        onChange={(event) => void save(event.currentTarget.value)}
-      />
-      IPs to try per rotation
-    </label>
+    <div class="flex flex-col gap-3">
+      <label class="flex items-center gap-2 text-12-regular text-v2-text-text-muted">
+        <input
+          type="number"
+          min="15"
+          max="50"
+          disabled={forever()}
+          class={field.replace("w-full", "w-20")}
+          value={attempts()}
+          onChange={(event) => void save(event.currentTarget.value)}
+        />
+        IPs to try per rotation
+      </label>
+      <div class="flex flex-wrap items-center gap-3">
+        <label class="flex items-center gap-2 text-12-regular text-v2-text-text-muted">
+          <input
+            type="checkbox"
+            checked={forever()}
+            onChange={(event) => void toggleForever(event.currentTarget.checked)}
+          />
+          Rotate until it works
+        </label>
+        <button type="button" class={chip(false)} onClick={() => void stopForever()}>
+          Stop
+        </button>
+      </div>
+      <Show when={note()}>{(text) => <span class="text-12-regular text-v2-text-text-muted">{text()}</span>}</Show>
+    </div>
   )
 }
 
@@ -1380,7 +1421,7 @@ function BasicSection() {
     setBusy(true)
     try {
       const options = await infinite.getOptions()
-      await infinite.setOptions({ ...options, auto: true, country: "", custom: "", fast: false })
+      await infinite.setOptions({ ...options, auto: true, country: "", custom: "", fast: false, rotateForever: false })
       setAutoRotate(true)
       clearBackground()
       setTextColor("")

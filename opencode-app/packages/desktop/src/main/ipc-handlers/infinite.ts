@@ -74,12 +74,12 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
     // The action currently owning the lock, so Stop can interrupt it instead of only waiting for the four-minute
     // timeout. Interruption runs the finalizers, including the lock release.
     let active: Fiber.Fiber<Result, unknown> | undefined
-    const guarded = (name: string, body: Effect.Effect<Result, unknown>): Effect.Effect<Result> => {
+    const guarded = (name: string, body: Effect.Effect<Result, unknown>, allowInfinite = false): Effect.Effect<Result> => {
       const release = lock(name)
       if (!release) return Effect.succeed({ ok: false, message: `Another action is still running: ${lockHolder()}.` })
       const run = body.pipe(
         Effect.timeoutOrElse({
-          duration: "4 minutes",
+          duration: allowInfinite && getOptions().rotateForever ? "24 hours" : "4 minutes",
           orElse: () =>
             Effect.succeed<Result>({ ok: false, message: `${name} took too long and was released. Try again.` }),
         }),
@@ -152,6 +152,7 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
           }
           return yield* withService(() => huntIp(cli.command, true))
         }),
+        true,
       )
 
     // Auto-rotate keeps the session and the service running. The IPs are tried on throwaway probe sessions; the chat
@@ -191,6 +192,7 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
           )
           return net
         }),
+        true,
       )
 
     // Failed hunts in a row. The chats stay waiting and are retried a little later, then reported for the user.
@@ -204,6 +206,11 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
                 failedHunts = 0
                 // A chat that reached the limit while this rotation was resuming the others starts its own rotation.
                 if (pending.size) trigger("chats waiting")
+                return
+              }
+              if ((net as { stopped?: boolean }).stopped) {
+                failedHunts = 0
+                pending.clear()
                 return
               }
               if (!pending.size) return
@@ -279,17 +286,15 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
         }),
       InfiniteStop: () =>
         Effect.gen(function* () {
+          pending.clear()
           const fiber = active
           active = undefined
+          const unlocked = forceUnlock()
           if (fiber) {
-            // The running call keeps the lock until it settles (see guarded); only the wait for it ends here.
-            const holder = lockHolder()
             yield* Fiber.interrupt(fiber)
-            return { ok: true, message: `Stopped ${holder || "the action"}; it finishes in the background.` }
+            return { ok: true, message: `Stopped ${unlocked || "the action"}.` }
           }
-          // No action of this window owns the lock: a stale one is released.
-          const holder = forceUnlock()
-          return { ok: true, message: holder ? `Stopped ${holder}.` : "Nothing was running." }
+          return { ok: true, message: unlocked ? `Stopped ${unlocked}.` : "Nothing was running." }
         }).pipe(Effect.map(wireResult)),
       InfiniteAutoRotate: ({ sessionID }) => Effect.sync(() => trigger("limit reached", sessionID)),
       InfiniteFetchList: ({ url }) => Effect.promise(() => fetchList(url)),

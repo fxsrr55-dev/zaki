@@ -168,6 +168,8 @@ pub struct InfiniteState {
     pub current_ip: String,
     pub burned_count: usize,
     pub warp_engine: String,
+    pub warp_stable: bool,
+    pub rotate_forever: bool,
     pub routes: Vec<worker::RouteDiagnostic>,
     pub history: Vec<HistoryEntry>,
     pub look: LookSettings,
@@ -182,6 +184,7 @@ pub struct InfiniteState {
     /// Result of the last look import or export.
     pub look_note: Option<(bool, String)>,
     pub warp_note: Option<String>,
+    pub rotate_forever_note: Option<String>,
     pub proxy_note: Option<(bool, String)>,
     pub rotate_url_note: Option<String>,
     pub socks_note: Option<String>,
@@ -248,6 +251,8 @@ impl Default for InfiniteState {
             current_ip: String::new(),
             burned_count: 0,
             warp_engine: "auto".into(),
+            warp_stable: false,
+            rotate_forever: false,
             routes: Vec::new(),
             history: Vec::new(),
             token_stats: infinite_core::watch::TokenStats::default(),
@@ -260,6 +265,7 @@ impl Default for InfiniteState {
             reset_note: None,
             look_note: None,
             warp_note: None,
+            rotate_forever_note: None,
             proxy_note: None,
             rotate_url_note: None,
             socks_note: None,
@@ -418,6 +424,8 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 socks,
                 vpn_locations,
                 warp_engine,
+                warp_stable,
+                rotate_forever,
                 burned,
                 ok,
                 message,
@@ -434,6 +442,8 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.auto_rotate = auto_rotate;
                 st.fast_rotate = fast_rotate;
                 st.warp_engine = warp_engine;
+                st.warp_stable = warp_stable;
+                st.rotate_forever = rotate_forever;
                 st.burned_count = burned;
                 st.attempts_input = TextEdit::new(&attempts.to_string());
                 st.country_input = TextEdit::new(&country);
@@ -518,6 +528,8 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 socks,
                 vpn_locations,
                 warp_engine,
+                warp_stable,
+                rotate_forever,
                 burned,
                 message,
                 ok,
@@ -527,6 +539,8 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.auto_rotate = auto_rotate;
                 st.fast_rotate = fast_rotate;
                 st.warp_engine = warp_engine;
+                st.warp_stable = warp_stable;
+                st.rotate_forever = rotate_forever;
                 st.burned_count = burned;
                 // A save says nothing about the connection: the dot keeps what the last check found.
                 st.status_message = if ok { message } else { "Failed saving settings".into() };
@@ -670,6 +684,8 @@ fn options_snapshot(st: &InfiniteState) -> worker::SaveOptionsInput {
         socks: st.socks_input.text.clone(),
         vpn_locations: st.vpn_locations_input.text.clone(),
         warp_engine: st.warp_engine.clone(),
+        warp_stable: st.warp_stable,
+        rotate_forever: st.rotate_forever,
         toggle: false,
     }
 }
@@ -690,6 +706,8 @@ fn saved_options() -> worker::SaveOptionsInput {
         socks: text("socks"),
         vpn_locations: text("vpnLocations"),
         warp_engine: o["warpEngine"].as_str().unwrap_or("auto").to_string(),
+        warp_stable: o["warpStable"].as_bool().unwrap_or(false),
+        rotate_forever: o["rotateForever"].as_bool().unwrap_or(false),
         toggle: true,
     }
 }
@@ -871,6 +889,52 @@ pub fn set_warp_engine(host: &mut dyn InfiniteHost, engine: &str) {
     let mut snap = saved_options();
     snap.warp_engine = st.warp_engine.clone();
     worker::spawn_save_options(st.tx.clone(), waker, snap);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn toggle_warp_stable(host: &mut dyn InfiniteHost) {
+    let waker = host.waker();
+    let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
+    st.busy = true;
+    st.warp_stable = !st.warp_stable;
+    st.warp_note = Some("Saved. Turn WARP off and on again to apply it.".into());
+    let mut snap = saved_options();
+    snap.warp_stable = st.warp_stable;
+    worker::spawn_save_options(st.tx.clone(), waker, snap);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn toggle_rotate_forever(host: &mut dyn InfiniteHost) {
+    let waker = host.waker();
+    let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
+    st.busy = true;
+    st.rotate_forever = !st.rotate_forever;
+    st.rotate_forever_note = Some(if st.rotate_forever {
+        "Auto-rotate will keep trying new IPs until one succeeds.".into()
+    } else {
+        "Continuous rotation turned off.".into()
+    });
+    let mut snap = saved_options();
+    snap.rotate_forever = st.rotate_forever;
+    worker::spawn_save_options(st.tx.clone(), waker, snap);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn stop_rotate_forever_now(host: &mut dyn InfiniteHost) {
+    let waker = host.waker();
+    let st = host.infinite_mut();
+    st.busy = false;
+    st.recovering = false;
+    st.rotate_forever = false;
+    st.rotate_forever_note = Some("Stopped continuous rotation and turned the option off.".into());
+    st.status_message = "Stopped continuous rotation and turned the option off.".into();
+    worker::spawn_stop_rotate_forever(st.tx.clone(), waker);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1180,6 +1244,8 @@ pub fn restore_defaults_now(host: &mut dyn InfiniteHost) {
         return;
     }
     st.busy = true;
+    st.rotate_forever = false;
+    st.rotate_forever_note = None;
     st.look.bg_path.clear();
     st.look.text_color.clear();
     st.look.composer_color.clear();

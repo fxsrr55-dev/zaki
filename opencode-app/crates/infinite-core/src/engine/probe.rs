@@ -602,33 +602,48 @@ pub(super) async fn hunt_ip_impl(
     model: Option<String>,
     time_str: Option<String>,
 ) -> Result<Value, String> {
+    let cancel_at = super::rotate_cancel_token();
     // Auto that settled on Direct has no route to walk: look for one again instead of failing.
     if get_mode()?.as_str().unwrap_or("NONE") == "NONE" && load_saved().auto_route {
         return super::auto_connect().await;
     }
-    let mut net = hunt_chain(command.clone(), force_probe, model, time_str).await?;
-    let exhausted = net
-        .as_object_mut()
-        .and_then(|o| o.remove("exhausted"))
-        .is_some();
-    // A route the person picked stays picked. Only Auto moves on to the next route that answers.
-    let spent = load_saved().mode;
-    if exhausted
-        && load_saved().auto_route
-        && let Some(mut next) = super::auto_next(&command).await
-    {
-        if next["superseded"].as_bool() == Some(true) {
+    loop {
+        if super::rotation_cancelled(cancel_at) {
+            return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
+        }
+        let mut net = hunt_chain(command.clone(), force_probe, model.clone(), time_str.clone(), cancel_at).await?;
+        let exhausted = net
+            .as_object_mut()
+            .and_then(|o| o.remove("exhausted"))
+            .is_some();
+        if net["ok"].as_bool() == Some(true)
+            || net["superseded"].as_bool() == Some(true)
+            || net["stopped"].as_bool() == Some(true)
+        {
+            return Ok(net);
+        }
+        // A route the person picked stays picked. Only Auto moves on to the next route that answers.
+        let spent = load_saved().mode;
+        if exhausted
+            && load_saved().auto_route
+            && let Some(mut next) = super::auto_next(&command).await
+        {
+            if next["superseded"].as_bool() == Some(true) {
+                return Ok(next);
+            }
+            let said = next["message"].as_str().unwrap_or_default().to_string();
+            next["message"] = Value::String(format!(
+                "Auto: {} had no clean address, so {} took over. {said}",
+                mode_label(&spent),
+                mode_label(&load_saved().mode)
+            ));
             return Ok(next);
         }
-        let said = next["message"].as_str().unwrap_or_default().to_string();
-        next["message"] = Value::String(format!(
-            "Auto: {} had no clean address, so {} took over. {said}",
-            mode_label(&spent),
-            mode_label(&load_saved().mode)
-        ));
-        return Ok(next);
+        if !load_saved().rotate_forever || super::rotation_cancelled(cancel_at) {
+            return Ok(net);
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
-    Ok(net)
 }
 
 /// Moves to the next stage. The last stage keeps the remaining attempts instead of
@@ -646,6 +661,7 @@ async fn hunt_chain(
     force_probe: Option<bool>,
     model: Option<String>,
     time_str: Option<String>,
+    cancel_at: u64,
 ) -> Result<Value, String> {
     let start_mode = get_mode()?.as_str().unwrap_or("NONE").to_string();
     // Only the route in use is walked: moving to another route is Auto's job (`auto_next`).
@@ -655,7 +671,6 @@ async fn hunt_chain(
         let _ = auto_status(format!("auto-rotate failed: {msg}"), Some(true), time_str);
         return Ok(serde_json::json!({ "ok": false, "message": msg }));
     }
-    let max = load_saved().attempts;
     let mut stage = 0usize;
     let mut broken = 0i64;
     let mut rotate_fails = 0i64;
@@ -664,8 +679,20 @@ async fn hunt_chain(
     // A None that cuts in while the hunt runs must stop it: otherwise the hunt keeps connecting
     // routes after the person asked for no proxy, and a VPN client has no port to be noticed by.
     let cut_ticket = switch_ticket();
-    for attempt in 1..=max {
+    let mut attempt: i64 = 1;
+    loop {
+        let saved = load_saved();
+        let forever = saved.rotate_forever;
+        let max = saved.attempts;
+        if !forever && attempt > max {
+            break;
+        }
+        if super::rotation_cancelled(cancel_at) {
+            let _ = auto_status("auto-rotate stopped by user.".into(), Some(true), time_str);
+            return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
+        }
         tries = attempt;
+        attempt += 1;
         if cut_after(cut_ticket) {
             let _ = auto_status("auto-rotate stopped: no proxy (NONE).".into(), Some(true), time_str);
             return Ok(superseded());
@@ -687,17 +714,22 @@ async fn hunt_chain(
                 super::none_teardown(&mode).await;
                 return Ok(superseded());
             }
+            if super::rotation_cancelled(cancel_at) {
+                let _ = auto_status("auto-rotate stopped by user.".into(), Some(true), time_str);
+                return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
+            }
             if applied["ok"].as_bool() != Some(true) {
                 next_stage(&mut stage, chain.len()).await;
                 continue;
             }
             refill_pool_if_proxy();
         }
-        let _ = auto_status(
-            format!("changing the IP - attempt {attempt}/{max}…"),
-            None,
-            None,
-        );
+        let attempt_msg = if forever {
+            format!("changing the IP - attempt {tries} (until success)…")
+        } else {
+            format!("changing the IP - attempt {tries}/{max}…")
+        };
+        let _ = auto_status(attempt_msg, None, None);
         let cur_mode = get_mode()?.as_str().unwrap_or("NONE").to_string();
         let before = st()
             .lock()
@@ -707,6 +739,10 @@ async fn hunt_chain(
         if cut_after(cut_ticket) {
             super::none_teardown(&cur_mode).await;
             return Ok(superseded());
+        }
+        if super::rotation_cancelled(cancel_at) {
+            let _ = auto_status("auto-rotate stopped by user.".into(), Some(true), time_str);
+            return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
         }
         if net["ok"].as_bool() != Some(true) {
             rotate_fails += 1;
@@ -756,12 +792,17 @@ async fn hunt_chain(
             return Ok(serde_json::json!({ "ok": true, "ip": net["ip"], "message": msg }));
         }
         let ip_label = ip.as_deref().unwrap_or("the new IP");
-        let _ = auto_status(
-            format!("testing {ip_label} on a temporary session - attempt {attempt}/{max}…"),
-            None,
-            None,
-        );
+        let test_msg = if forever {
+            format!("testing {ip_label} on a temporary session - attempt {tries}…")
+        } else {
+            format!("testing {ip_label} on a temporary session - attempt {tries}/{max}…")
+        };
+        let _ = auto_status(test_msg, None, None);
         let mut state = probe_ip_impl(command.clone(), model.clone().map(Value::String)).await?;
+        if super::rotation_cancelled(cancel_at) {
+            let _ = auto_status("auto-rotate stopped by user.".into(), Some(true), time_str);
+            return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
+        }
         if state == "retry" {
             tokio::time::sleep(Duration::from_millis(700)).await;
             state = probe_ip_impl(command.clone(), model.clone().map(Value::String)).await?;
@@ -770,9 +811,9 @@ async fn hunt_chain(
             }
         }
         if state == "ok" {
-            let unit = if attempt == 1 { "try" } else { "tries" };
+            let unit = if tries == 1 { "try" } else { "tries" };
             let msg = format!(
-                "{} - works after {attempt} {unit}",
+                "{} - works after {tries} {unit}",
                 net["message"].as_str().unwrap_or("")
             );
             return Ok(serde_json::json!({ "ok": true, "ip": net["ip"], "message": msg }));
@@ -795,10 +836,13 @@ async fn hunt_chain(
         // The same account answering "limit" on two fresh exits is spent, not the route: stop
         // making probe sessions and let Auto move on. Waking one probe per try was the cascade of
         // twelve sessions in a row, each one a "Failed to drain Session" and a 404 after its delete.
-        // A route picked by hand has nowhere to move on to, so it gets a few more fresh exits.
+        // A route picked by hand has nowhere to move on to, so it gets a few more fresh exits;
+        // in Rotate until it works mode, keep looping unless Auto can rotate to another route.
         if state == "limit" {
             limit_streak += 1;
-            if limit_streak >= limit_streak_max(load_saved().auto_route) {
+            if limit_streak >= limit_streak_max(load_saved().auto_route)
+                && (!forever || load_saved().auto_route)
+            {
                 break;
             }
         } else {

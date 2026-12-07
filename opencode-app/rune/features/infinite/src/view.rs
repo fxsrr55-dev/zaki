@@ -877,19 +877,77 @@ fn basic_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
                 .label("Attempts")
                 .width(Some(80.0))
                 .height(34.0)
+                .disabled(st.rotate_forever)
                 .on_edit(|s: &mut H| &mut s.infinite_mut().attempts_input)
                 .build(kit(p)),
         )
         .child(text("IPs to try per rotation").font(SMALL).color(p.muted))
         .child(
             button("Save", ButtonVariant::Ghost)
-                .disabled(busy)
+                .disabled(busy || st.rotate_forever)
                 .on_press_tx(|s: &mut H, tx: &mut Tx| {
                     tx.instant();
                     crate::save_text_options(s);
                 })
                 .build(kit(p)),
         );
+
+    const CHECK_ICON: rune::Icon = rune::Icon {
+        name: "infinite-check",
+        view: 12.0,
+        body: r#"<path d="M2.5 6.2L5 8.7L9.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    };
+    let checkbox_box = el()
+        .size(18.0, 18.0)
+        .radius(4.0)
+        .center()
+        .fill(if st.rotate_forever { p.bg_accent } else { Color::TRANSPARENT })
+        .border(1.0, if st.rotate_forever { p.bg_accent } else { p.border_muted })
+        .children(st.rotate_forever.then(|| icon(&CHECK_ICON, 12.0).color(p.text)));
+
+    let rotate_forever_btn = row()
+        .key("inf-cb-rotate-forever")
+        .role("button")
+        .gap(8.0)
+        .center_y()
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .px(6.0)
+        .py(4.0)
+        .radius(6.0)
+        .on_press_tx(|s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            crate::toggle_rotate_forever(s);
+        })
+        .child(checkbox_box)
+        .child(text("Rotate until it works").font(BODY).color(p.text));
+
+    let stop_forever_btn = button("Stop", ButtonVariant::Ghost)
+        .on_press_tx(|s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            crate::stop_rotate_forever_now(s);
+        })
+        .build(kit(p));
+
+    let mut rotate_forever_row = row()
+        .key("inf-rotate-forever-row")
+        .w_full()
+        .gap(12.0)
+        .wrap()
+        .center_y()
+        .child(rotate_forever_btn)
+        .child(stop_forever_btn);
+    if let Some(note) = &st.rotate_forever_note {
+        rotate_forever_row = rotate_forever_row.child(text(note.clone()).font(SMALL).color(p.muted).wrap());
+    }
+
+    let attempts_col = col()
+        .key("inf-attempts-col")
+        .w_full()
+        .gap(10.0)
+        .child(attempts_row)
+        .child(rotate_forever_row);
 
 
     let mut reset_row = row().w_full().gap(12.0).wrap().center_y().child(
@@ -954,8 +1012,8 @@ fn basic_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
             p,
             "inf-card-attempts",
             "Auto-rotate attempts",
-            "How many new IPs Auto-rotate tries, each checked on a temporary session, before it stops and tells you. More attempts find a free IP more often but can take longer. 15 to 50, default 15.",
-            attempts_row,
+            "How many new IPs Auto-rotate tries, each checked on a temporary session, before it stops and tells you. More attempts find a free IP more often but can take longer. 15 to 50, default 15 — or check Rotate until it works.",
+            attempts_col,
         ))
         .child(card_box(
             p,
@@ -1052,6 +1110,17 @@ fn advanced_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
                 ),
         );
     }
+    warp_col = warp_col.child(toggle_row::<H>(
+        p,
+        "inf-t-warp-stable",
+        "Reinforced WARP for restrictive networks",
+        "Fixes WARP dropping on some Wi-Fi networks: more Cloudflare endpoints, safe MTU, and key recovery. Off keeps the previous behavior.",
+        st.warp_stable,
+        |s, tx| {
+            tx.instant();
+            crate::toggle_warp_stable(s);
+        },
+    ));
     if let Some(note) = &st.warp_note {
         warp_col = warp_col.child(text(note.clone()).font(SMALL).color(p.muted).wrap());
     }
