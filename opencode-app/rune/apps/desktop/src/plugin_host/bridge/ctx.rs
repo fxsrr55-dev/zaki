@@ -167,15 +167,12 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, hot: &JsObj) -> JsResult<Val>
         });
     }
 
-    let disposing = services::signal(ctx, vmx, "ctx.Disposing")?;
-    let k_disposing = ctx.key("Disposing");
-    ctx.obj_set(obj, k_disposing, disposing);
-
-    if half.kind == Kind::Window {
-        let focus = services::signal(ctx, vmx, "ctx.FocusChanged")?;
-        let k_focus = ctx.key("FocusChanged");
-        ctx.obj_set(obj, k_focus, focus);
-    }
+    let ctx_signals: &'static [&'static str] = if half.kind == Kind::Window {
+        &["Disposing", "FocusChanged"]
+    } else {
+        &["Disposing"]
+    };
+    services::lazy_signals(ctx, vmx, obj, "ctx", ctx_signals)?;
 
     for kind in ContributionKind::ALL.iter().copied().filter(|k| allowed(*k, half.kind)) {
         let v = vmx.clone();
@@ -196,7 +193,7 @@ fn add(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, spec_val: V
     let id_key = ctx.key(if kind == ContributionKind::McpTool { "name" } else { "id" });
     let id = ctx
         .obj_get(spec_val, id_key)
-        .and_then(|v| ctx.to_string_lossy(v))
+        .and_then(|v| ctx.as_str(v))
         .unwrap_or_default();
     if id.is_empty() {
         return Err(JsError::runtime(format!("{}: the spec needs an id", kind.method())));
@@ -204,6 +201,7 @@ fn add(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, spec_val: V
     let key = intern(&format!("{}.{id}", half.id));
     vmx.with_contribs(|c| c.add(ctx, kind, spec_val, key, &|msg| vmx.warn(msg)))?;
     half.epoch.set(half.epoch.get() + 1);
+    crate::plugin_host::contrib::bump();
     crate::plugin_host::bump();
     contribution(ctx, vmx, kind, id)
 }
@@ -234,6 +232,7 @@ fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id
             );
         }
         v.half.epoch.set(v.half.epoch.get() + 1);
+        crate::plugin_host::contrib::bump();
         crate::plugin_host::bump();
         Ok(Val::UNDEFINED)
     });
@@ -265,6 +264,7 @@ fn contribution(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, kind: ContributionKind, id
         let (v, source) = (vmx.clone(), id);
         method(ctx, handle, "Withdraw", move |_, _| {
             v.with_contribs(|c: &mut Contribs| c.withdraw(kind, &source));
+            crate::plugin_host::contrib::bump();
             super::server_sources::withdraw(&v.half.id, &source);
             super::cx::ask(&v.half.id, super::cx::Request::ServersChanged);
             Ok(Val::UNDEFINED)
