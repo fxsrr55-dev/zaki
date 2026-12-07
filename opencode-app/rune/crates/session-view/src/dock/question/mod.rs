@@ -24,6 +24,7 @@ use super::{DockHost, knobs, morph};
 
 mod classic;
 mod composer;
+mod composer_fold;
 
 /// Whether the dock is Desktop's Classic one rather than the composer-integrated New question UI
 /// (`general.questionComposer`, `opencode#66825`).
@@ -47,12 +48,24 @@ pub struct Dock {
     pub typed: HashMap<String, TextEdit>,
     /// `form/key`s whose typed answer counts.
     custom: HashSet<String>,
-    /// The Classic dock folded down to its question (the header's chevron).
+    /// The dock folded down to its question header (Classic chevron or composer header fold,
+    /// `opencode#68559`).
     pub minimized: bool,
     /// The dock's last input was a key, so the highlighted answer shows its focus ring.
     keyboard: bool,
     /// Highlighted preset option index in composer mode (`activeOption`, `opencode#66825`).
     active_option: Option<usize>,
+    /// Pointer currently over the composer-mode question header (`opencode#68559`).
+    pub(super) header_hovered: bool,
+    /// Pointer currently over non-fold actions in the composer-mode header (`opencode#68559`).
+    pub(super) header_actions_hovered: bool,
+    /// Keyboard focus currently visible on the composer-mode open fold toggle (`opencode#68559`).
+    pub(super) fold_focused: bool,
+    /// Question tab index whose answer failed validation and displays its problem (`opencode#67999`).
+    checked: Option<usize>,
+    /// Single-slot FIFO permission queue state pinning the active permission request until
+    /// resolved, cancelled, or switched away from.
+    pub permission: super::permission::QueueState,
 }
 
 impl Dock {
@@ -66,6 +79,9 @@ impl Dock {
         self.picks.retain(|k, _| !k.starts_with(&prefix));
         self.typed.retain(|k, _| !k.starts_with(&prefix));
         self.custom.retain(|k| !k.starts_with(&prefix));
+        if matches!(&self.permission, super::permission::QueueState::Showing { request_id, .. } if request_id == form) {
+            super::permission::step(&mut self.permission, super::permission::QueueEvent::Clear);
+        }
     }
 
     pub fn typed_mut(&mut self, form: &str, key: &str) -> &mut TextEdit {
@@ -128,6 +144,9 @@ pub(super) fn focus_in_options(focused: Option<&str>) -> bool {
 /// or the first option in Classic mode.
 pub fn initial_focus<S: DockHost>(s: &S) -> String {
     let Some(f) = asking(s) else { return "q-opt-0".to_owned() };
+    if s.dock().minimized {
+        return "q-minimize".to_owned();
+    }
     let (tab, _) = place(s, &f);
     let n = rows(&f.fields[tab]).len();
     if classic(s) {
@@ -190,11 +209,11 @@ pub fn enter(ev: &KeyEvent, submit: SubmitKey) -> Option<Enter> {
 
 /// How the Next and Submit buttons show the submit key (`questionSubmitShortcuts`,
 /// `question-submit.ts:4-8`): ⏎ alone, or ⌘⏎ on a Mac and Ctrl+⏎ elsewhere.
-pub(super) fn submit_hint(submit: SubmitKey) -> String {
+pub(super) fn submit_keys(submit: SubmitKey) -> Vec<String> {
     match submit {
-        SubmitKey::Enter => "⏎".to_owned(),
-        SubmitKey::ModEnter if cfg!(target_os = "macos") => "⌘⏎".to_owned(),
-        SubmitKey::ModEnter => format!("{}+⏎", opencode_i18n::t!("common.key.ctrl")),
+        SubmitKey::Enter => vec!["⏎".to_owned()],
+        SubmitKey::ModEnter if cfg!(target_os = "macos") => vec!["⌘".to_owned(), "⏎".to_owned()],
+        SubmitKey::ModEnter => vec![opencode_i18n::t!("common.key.ctrl").to_owned(), "⏎".to_owned()],
     }
 }
 
@@ -212,6 +231,43 @@ pub fn has_custom(f: &Field) -> bool {
 
 fn count(f: &Field) -> usize {
     rows(f).len() + has_custom(f) as usize
+}
+
+/// Why a question's answer would be rejected by the server (`questionProblem`, `question-machine.ts:21-25`, `opencode#67999`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Problem {
+    Required,
+    Min(usize),
+    Max(usize),
+}
+
+pub(super) fn problem<S: DockHost>(s: &S, f: &Form, tab: usize) -> Option<Problem> {
+    let field = &f.fields[tab];
+    let k = f.key(tab);
+    let d = s.dock();
+    let picks_len = d.picks.get(&k).map_or(0, Vec::len);
+    let custom_len = usize::from(d.custom_on(&k) && d.typed.get(&k).is_some_and(|t| !t.text.trim().is_empty()));
+    let count = picks_len + custom_len;
+    if count == 0 {
+        if !field.required {
+            return None;
+        }
+        return Some(match field.min_items {
+            Some(min) if min > 1 => Problem::Min(min),
+            _ => Problem::Required,
+        });
+    }
+    if let Some(min) = field.min_items
+        && count < min
+    {
+        return Some(Problem::Min(min));
+    }
+    if let Some(max) = field.max_items
+        && count > max
+    {
+        return Some(Problem::Max(max));
+    }
+    None
 }
 
 /// The question form the open session waits on.
@@ -261,6 +317,7 @@ fn dock<'a, S: DockHost>(s: &'a mut S, f: &Form) -> &'a mut Dock {
         let d = s.dock_mut();
         (d.form, d.tab, d.focus) = (f.id.clone(), 0, focus);
         (d.minimized, d.keyboard, d.active_option) = (false, false, Some(focus));
+        (d.header_hovered, d.header_actions_hovered, d.fold_focused) = (false, false, false);
     }
     s.dock_mut()
 }
@@ -457,12 +514,18 @@ fn jump<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
     }
     stop_typing(s, f, from);
     let focus = pick_focus(s, f, tab);
+    let minimized = s.dock().minimized;
     let d = dock(s, f);
     d.tab = tab;
     d.focus = focus;
     d.active_option = Some(focus);
+    // Switching questions springs height on `docks.morph` (`session-question-dock-classic.tsx`,
+    // `opencode#68559`). Folded, focus stays on the dash that was pressed instead of landing in
+    // hidden answers.
+    tx.animated();
     tx.motion_curve(knobs::morph(s.knobs()));
-    if !classic(s) {
+    tx.follow_edge();
+    if !classic(s) && !minimized {
         composer::land(s, f, tab, tx);
     }
 }
@@ -471,19 +534,44 @@ fn jump<S: DockHost>(s: &mut S, f: &Form, tab: usize, tx: &mut Tx) {
 fn next<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx) {
     let (tab, _) = place(s, f);
     commit_typing(s, f, tab);
-    if !f.last(tab) {
-        stop_typing(s, f, tab);
-        return jump(s, f, tab + 1, tx);
-    }
-    // Unanswered questions that may be skipped are left out, as Desktop does; a required one is
-    // where the reply goes next instead.
-    if s.dock().answer(&f.id, &f.fields).is_none() {
-        let gap = (0..f.fields.len()).find(|&t| !answered(s, f, t) && (f.fields[t].required || f.fields.len() == 1));
-        if let Some(t) = gap && t != tab {
-            stop_typing(s, f, tab);
-            jump(s, f, t, tx);
+    if !classic(s) {
+        // Validate the current question before advancing, and on the last question jump back to the
+        // first failing question (`session-question-dock-classic.tsx:677-700`, `opencode#67999`).
+        if problem(s, f, tab).is_some() {
+            dock(s, f).checked = Some(tab);
+            tx.instant();
+            return;
         }
-        return;
+        if !f.last(tab) {
+            dock(s, f).checked = None;
+            stop_typing(s, f, tab);
+            return jump(s, f, tab + 1, tx);
+        }
+        if let Some(bad) = (0..f.fields.len()).find(|&t| problem(s, f, t).is_some()) {
+            dock(s, f).checked = Some(bad);
+            if bad != tab {
+                stop_typing(s, f, tab);
+                jump(s, f, bad, tx);
+            }
+            tx.instant();
+            return;
+        }
+        dock(s, f).checked = None;
+    } else {
+        if !f.last(tab) {
+            stop_typing(s, f, tab);
+            return jump(s, f, tab + 1, tx);
+        }
+        // Unanswered questions that may be skipped are left out, as Desktop does; a required one is
+        // where the reply goes next instead.
+        if s.dock().answer(&f.id, &f.fields).is_none() {
+            let gap = (0..f.fields.len()).find(|&t| !answered(s, f, t) && (f.fields[t].required || f.fields.len() == 1));
+            if let Some(t) = gap && t != tab {
+                stop_typing(s, f, tab);
+                jump(s, f, t, tx);
+            }
+            return;
+        }
     }
     stop_typing(s, f, tab);
     s.dock_submit_form(&f.id);
