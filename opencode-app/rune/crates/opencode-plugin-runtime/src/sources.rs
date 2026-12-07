@@ -37,16 +37,27 @@ impl Tier {
     }
 }
 
-/// One embedded built-in plugin record `(plugin_id, files, catalog_table)`.
-pub type BuiltinEntry<'a> = (&'a str, &'a [(&'a str, &'a str)], &'static [u8]);
+/// One embedded built-in plugin record `(plugin_id, files, psbc, catalog_table)`.
+pub type BuiltinEntry<'a> = (
+    &'a str,
+    &'a [(&'a str, &'a str)],
+    &'a [(&'a str, &'static [u8])],
+    &'static [u8],
+);
 
 /// A plugin's files: a folder, or the copy built into the binary.
 #[derive(Clone, Debug)]
 pub enum Origin {
     /// A folder, with its files as they were read: what runs, and what a trust OK was for.
     Dir { dir: PathBuf, files: Arc<[(String, String)]> },
-    /// Its files (no `locales/`) and its catalogs' table.
-    Embedded(&'static [(&'static str, &'static str)], &'static [u8]),
+    /// Non-script metadata/asset files (`plugin.toml`, `icons/*.svg`; `locales/` are packed into
+    /// `catalogs` and precompiled scripts live exclusively in `psbc`), build-time precompiled
+    /// `.psbc` bytecode, and its catalogs' table.
+    Embedded {
+        files: &'static [(&'static str, &'static str)],
+        psbc: &'static [(&'static str, &'static [u8])],
+        catalogs: &'static [u8],
+    },
 }
 
 /// A plugin folder, or why it doesn't read as one.
@@ -88,23 +99,32 @@ pub fn parse(src: &str) -> Result<Manifest, String> {
     Ok(m)
 }
 
-/// Reads an embedded built-in plugin entry `(files, catalog_table)` into a [`Found`] descriptor.
+/// Reads an embedded built-in plugin entry `(files, psbc, catalog_table)` into a [`Found`] descriptor.
 pub fn read_embedded(
     files: &'static [(&'static str, &'static str)],
+    psbc: &'static [(&'static str, &'static [u8])],
     catalogs: &'static [u8],
 ) -> Option<Found> {
     let toml = files.iter().find(|(p, _)| *p == "plugin.toml")?.1;
     Some(match parse(toml) {
         Ok(manifest) => Found {
             manifest,
-            origin: Origin::Embedded(files, catalogs),
+            origin: Origin::Embedded {
+                files,
+                psbc,
+                catalogs,
+            },
             tier: Tier::Bundled,
             error: None,
             hash: None,
         },
         Err(e) => Found {
             manifest: placeholder("embedded"),
-            origin: Origin::Embedded(files, catalogs),
+            origin: Origin::Embedded {
+                files,
+                psbc,
+                catalogs,
+            },
             tier: Tier::Bundled,
             error: Some(format!("plugin.toml: {e}")),
             hash: None,
@@ -169,7 +189,7 @@ pub fn builtin_message(
     lang: &str,
     key: &str,
 ) -> Option<&'static str> {
-    let (_, _, bytes) = builtins.iter().find(|(id, _, _)| *id == plugin_id)?;
+    let (_, _, _, bytes) = builtins.iter().find(|(id, _, _, _)| *id == plugin_id)?;
     let table = Catalogs::Table(bytes);
     match table.get(lang, key).or_else(|| table.get("en", key))? {
         std::borrow::Cow::Borrowed(s) => Some(s),
@@ -191,21 +211,41 @@ fn unreachable_manifest() -> Manifest {
 }
 
 impl Origin {
-    /// Assembles [`rune_psychoscript::Sources`] for the half starting at `entry` (default `init.js`).
+    /// Assembles [`rune_psychoscript::Sources`] for the half starting at `entry` (default `init.js`, `init.ts`, `init.tsx`, or `init.jsx`).
     pub fn scripts(
         &self,
         files: &[(String, String)],
         folder: &str,
         entry: &str,
     ) -> rune_psychoscript::Sources {
-        script_sources(files, folder, entry)
+        let psbc = match self {
+            Origin::Embedded { psbc, .. } => *psbc,
+            Origin::Dir { .. } => &[],
+        };
+        script_sources_with_psbc(
+            files.iter().map(|(p, s)| (p.as_str(), s.as_str())),
+            psbc,
+            folder,
+            entry,
+        )
+    }
+
+    /// Assembles [`rune_psychoscript::Sources`] directly from this origin's files without
+    /// cloning embedded `&'static str` entries or duplicating `Origin::Dir` buffers.
+    pub fn own_scripts(&self, folder: &str, entry: &str) -> rune_psychoscript::Sources {
+        match self {
+            Origin::Embedded { files, psbc, .. } => {
+                script_sources_with_psbc(files.iter().copied(), psbc, folder, entry)
+            }
+            Origin::Dir { files, .. } => script_sources(files, folder, entry),
+        }
     }
 
     /// Every file, by its path relative to the plugin folder: a folder's as they were read, never
     /// read again.
     pub fn files(&self) -> Vec<(String, String)> {
         match self {
-            Origin::Embedded(files, _) => files
+            Origin::Embedded { files, .. } => files
                 .iter()
                 .map(|(p, s)| ((*p).to_owned(), (*s).to_owned()))
                 .collect(),
@@ -216,7 +256,7 @@ impl Origin {
     pub fn dir(&self) -> Option<&Path> {
         match self {
             Origin::Dir { dir, .. } => Some(dir),
-            Origin::Embedded(..) => None,
+            Origin::Embedded { .. } => None,
         }
     }
 
@@ -224,8 +264,38 @@ impl Origin {
     /// `files`, each language parsed the first time a string is read in it.
     pub fn catalogs(&self, files: &[(String, String)]) -> Catalogs {
         match self {
-            Origin::Embedded(_, table) => Catalogs::Table(table),
+            Origin::Embedded { catalogs, .. } => Catalogs::Table(catalogs),
             Origin::Dir { .. } => Catalogs::folder(files),
+        }
+    }
+
+    /// Its message catalogs built directly from this origin without cloning its file list.
+    pub fn own_catalogs(&self) -> Catalogs {
+        match self {
+            Origin::Embedded { catalogs, .. } => Catalogs::Table(catalogs),
+            Origin::Dir { files, .. } => Catalogs::folder(files),
+        }
+    }
+
+    /// Sanitizes and interns this origin's `icons/<name>.svg` files without cloning its sources.
+    pub fn intern_icons(&self, plugin: &str) -> Vec<(String, String)> {
+        match self {
+            Origin::Embedded { files, .. } => intern_icons_iter(plugin, files.iter().copied()),
+            Origin::Dir { files, .. } => intern_icons(plugin, files),
+        }
+    }
+
+    /// The SHA-256 of every file (and embedded `.psbc` bytecode) in this origin without cloning
+    /// its file list.
+    pub fn content_hash(&self) -> String {
+        match self {
+            Origin::Embedded { files, psbc, .. } => content_hash_bytes_iter(
+                files
+                    .iter()
+                    .map(|&(p, s)| (p, s.as_bytes()))
+                    .chain(psbc.iter().copied()),
+            ),
+            Origin::Dir { files, .. } => content_hash(files),
         }
     }
 
@@ -276,9 +346,18 @@ pub fn relative(root: &Path, path: &Path) -> Option<String> {
     Some(rel.join("/"))
 }
 
-/// Whether a plugin runs from the file at `rel`: its manifest, JS modules (`.js`), JSON data
-/// and `locales/*.json` catalogs (plus `locales/fill/*.json`, see [`Catalogs`]), and `icons/*.svg`
-/// icons, outside hidden folders.
+/// Whether `path` is a runnable JavaScript, JSX, TypeScript, or TSX module (skipping `.d.ts`
+/// declarations).
+pub fn is_script(path: &str) -> bool {
+    path.ends_with(".js")
+        || path.ends_with(".jsx")
+        || path.ends_with(".tsx")
+        || (path.ends_with(".ts") && !path.ends_with(".d.ts"))
+}
+
+/// Whether a plugin runs from the file at `rel`: its manifest, JS/JSX/TS/TSX modules (`.js`,
+/// `.jsx`, `.ts`, `.tsx`, excluding `.d.ts`), JSON data and `locales/*.json` catalogs (plus
+/// `locales/fill/*.json`, see [`Catalogs`]), and `icons/*.svg` icons, outside hidden folders.
 pub fn kept(rel: &str) -> bool {
     let mut parts: Vec<&str> = rel.split('/').collect();
     let Some(name) = parts.pop() else {
@@ -288,7 +367,7 @@ pub fn kept(rel: &str) -> bool {
         return false;
     }
     let under = |dir: &str, ext: &str| parts.last() == Some(&dir) && name.ends_with(ext);
-    name.ends_with(".js")
+    is_script(name)
         || name == "plugin.toml"
         || name.ends_with(".json")
         || under("icons", ".svg")
@@ -297,44 +376,99 @@ pub fn kept(rel: &str) -> bool {
 /// Sanitizes and interns plugin `plugin`'s `icons/<name>.svg` files as its icons, replacing any
 /// prior set for `plugin`. Returns rejected `(name, reason)` pairs for console diagnostics.
 pub fn intern_icons(plugin: &str, files: &[(String, String)]) -> Vec<(String, String)> {
+    intern_icons_iter(plugin, files.iter().map(|(p, s)| (p.as_str(), s.as_str())))
+}
+
+fn intern_icons_iter<'a>(
+    plugin: &str,
+    files: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Vec<(String, String)> {
     let entries: Vec<(&str, &str)> = files
-        .iter()
+        .into_iter()
         .filter_map(|(path, svg)| {
             let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
-            (!name.is_empty() && !name.contains('/')).then_some((name, svg.as_str()))
+            (!name.is_empty() && !name.contains('/')).then_some((name, svg))
         })
         .collect();
     crate::icons::replace_plugin(plugin, &entries)
 }
 
-/// The script sources of the half that starts at `entry` (defaults to `init.js` when empty).
+/// The script sources of the half that starts at `entry` (defaults to `init.js`, falling back
+/// to `init.ts` -> `init.tsx` -> `init.jsx` when `init.js` is absent).
 pub fn script_sources(
     files: &[(String, String)],
     folder: &str,
     entry: &str,
 ) -> rune_psychoscript::Sources {
-    let entry = if entry.is_empty() {
-        rune_psychoscript::ENTRY
+    script_sources_with_psbc(
+        files.iter().map(|(p, s)| (p.as_str(), s.as_str())),
+        &[],
+        folder,
+        entry,
+    )
+}
+
+/// Assembles [`rune_psychoscript::Sources`] from raw source/JSON `files` plus zero-copy
+/// build-time precompiled `.psbc` bytecode. Embedded built-ins omit duplicate raw script text
+/// once compiled, so default entry detection and script filtering inspect both `files` and
+/// `psbc` and attach matching `.psbc` modules directly.
+fn script_sources_with_psbc<'a>(
+    files: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+    psbc: &'static [(&'static str, &'static [u8])],
+    folder: &str,
+    entry: &str,
+) -> rune_psychoscript::Sources {
+    const DEFAULT_ENTRIES: [&str; 4] = [
+        rune_psychoscript::ENTRY,
+        rune_psychoscript::ENTRY_TS,
+        rune_psychoscript::ENTRY_TSX,
+        rune_psychoscript::ENTRY_JSX,
+    ];
+    let has = |p: &str| {
+        files.clone().any(|(path, _)| path == p) || psbc.iter().any(|(path, _)| *path == p)
+    };
+    let entry = if entry.is_empty() || (entry == rune_psychoscript::ENTRY && !has(entry)) {
+        DEFAULT_ENTRIES
+            .iter()
+            .copied()
+            .find(|candidate| has(candidate))
+            .unwrap_or(rune_psychoscript::ENTRY)
     } else {
         entry
     };
-    files
-        .iter()
-        .filter(|(p, _)| p.ends_with(".js") || p.ends_with(".json"))
-        .fold(rune_psychoscript::Sources::new(), |s, (p, text)| {
-            s.with(p, text.as_str())
-        })
+    let entry_is_ts =
+        entry.ends_with(".tsx") || (entry.ends_with(".ts") && !entry.ends_with(".d.ts"));
+    let keep_script = |p: &str| {
+        if entry_is_ts {
+            is_script(p)
+        } else {
+            p.ends_with(".js") || p.ends_with(".jsx")
+        }
+    };
+    let mut sources = files
+        .filter(|(p, _)| keep_script(p) || p.ends_with(".json"))
+        .fold(rune_psychoscript::Sources::new(), |s, (p, text)| s.with(p, text))
         .folder(folder)
-        .entry(entry)
+        .entry(entry);
+    for &(path, bytes) in psbc {
+        if keep_script(path) {
+            sources.insert_psbc(path, bytes);
+        }
+    }
+    sources
 }
 
 /// The SHA-256 of every file the plugin runs from: what trusting it means.
 pub fn content_hash(files: &[(String, String)]) -> String {
+    content_hash_bytes_iter(files.iter().map(|(p, s)| (p.as_str(), s.as_bytes())))
+}
+
+fn content_hash_bytes_iter<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> String {
     let mut h = Sha256::new();
-    for (path, text) in files {
+    for (path, bytes) in files {
         h.update(path.as_bytes());
         h.update([0]);
-        h.update(text.as_bytes());
+        h.update(bytes);
         h.update([0]);
     }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()

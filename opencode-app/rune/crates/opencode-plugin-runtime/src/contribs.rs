@@ -111,13 +111,24 @@ impl Contribs {
             K::CodeBlockAction => push(ctx, &mut self.code_block_actions, obj, key, warn),
             K::Slot => {
                 push(ctx, &mut self.slots, obj, key, warn)?;
+                // Upstream `rune-psychoscript` turns nullish render returns into an opaque
+                // `rune::el()` inside `take_root`, so we observe `out.is_nullish()` here to let
+                // `surfaces.rs` collapse empty slots without wrapping them in host chrome.
                 if let Some(slot) = self.slots.iter_mut().find(|c| c.key == key)
                     && let Some(orig) = slot.fns.remove("render")
                 {
                     let wrapped_val = ctx.new_local_fn("slot.render", move |ctx, args| {
-                        let call_args: Vec<Val> = (0..args.len()).map(|i| args.get(i)).collect();
                         let f = orig.val(ctx);
-                        let out = ctx.call_fn_val(f, Val::UNDEFINED, &call_args)?;
+                        let out = if args.len() <= 4 {
+                            let mut stack = [Val::UNDEFINED; 4];
+                            for (i, dst) in stack.iter_mut().enumerate().take(args.len()) {
+                                *dst = args.get(i);
+                            }
+                            ctx.call_fn_val(f, Val::UNDEFINED, &stack[..args.len()])?
+                        } else {
+                            let call_args: Vec<Val> = (0..args.len()).map(|i| args.get(i)).collect();
+                            ctx.call_fn_val(f, Val::UNDEFINED, &call_args)?
+                        };
                         LAST_SLOT_RETURNED_NIL.set(out.is_nullish());
                         Ok(out)
                     });
@@ -235,18 +246,17 @@ return (function(hot, contract) {
 });
 "#;
 
-/// Registers `@opencode/plugin`, `@opencode/ui`, and the per-VM async bridge in `host`'s VM,
+/// Registers `@opencode/plugin` and `@opencode/ui` in `host`'s VM,
 /// returning the pinned hot-state object shared with `ctx.BindHotState`.
 pub fn register_modules(host: &mut Host<'_>) -> JsResult<JsObj> {
-    crate::js::init_async_bridge(host)?;
     let (hot_obj, plugin_val) = {
-        let mut ctx = host.ctx();
+        let ctx = host.ctx();
         let hot_val = ctx.new_object(2);
-        let hot_obj = JsObj::pin(&mut ctx, hot_val)
+        let hot_obj = JsObj::pin(ctx, hot_val)
             .ok_or_else(|| JsError::runtime("register_modules: failed to pin hot-state object"))?;
         let contract_val = ctx.new_str(spec::CONTRACT);
         let plugin_val =
-            crate::chunk::eval_call(&mut ctx, "=@opencode/plugin", PLUGIN_MODULE, &[hot_val, contract_val])?;
+            crate::chunk::eval_call(ctx, "=@opencode/plugin", PLUGIN_MODULE, &[hot_val, contract_val])?;
         (hot_obj, plugin_val)
     };
     host.register_module("@opencode/plugin", plugin_val);
@@ -260,7 +270,7 @@ pub fn register_modules(host: &mut Host<'_>) -> JsResult<JsObj> {
 pub fn verify_module_half(ctx: &mut HostCtx<'_>, module: Val, kind: Kind) -> JsResult<()> {
     let want = if kind == Kind::Window { "window" } else { "app" };
     let key = ctx.key("__half");
-    let half = ctx.obj_get(module, key).and_then(|v| ctx.to_string_lossy(v));
+    let half = ctx.obj_get(module, key).and_then(|v| ctx.as_str(v));
     if half.as_deref() != Some(want) {
         let define = if kind == Kind::Window { "defineWindow" } else { "defineApp" };
         return Err(JsError::runtime(format!(
