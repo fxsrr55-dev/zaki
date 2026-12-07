@@ -9,7 +9,7 @@ mod probe;
 mod psiphon;
 mod tor_proxy;
 mod urnetwork;
-mod warp;
+pub(crate) mod warp;
 
 pub(crate) use warp::kill_lingering;
 
@@ -112,6 +112,7 @@ pub(self) struct State {
     saved: Option<Saved>,
     warp_tunnel: bool,
     prefer_warp_client: bool,
+    warp_client_failed: bool,
     /// The Cloudflare app's mode (as a `warp-cli mode` argument) and whether it was connected,
     /// before WARP put it in proxy mode. Leaving WARP puts it back.
     warp_client_prev: Option<(String, bool)>,
@@ -1254,6 +1255,11 @@ pub async fn switch_mode(next: String) -> Result<Value, String> {
         mode_live(&mode).await
     };
     let plan = plan_switch(&previous, &mode, settled);
+    let plan = if plan == SwitchPlan::Noop && mode == "WARP" && warp::trace_warp().await.is_none() {
+        SwitchPlan::Retry
+    } else {
+        plan
+    };
     let mut value = match plan {
         SwitchPlan::Noop => local_status(&mode),
         SwitchPlan::Retry => remember_result(apply_mode(mode.clone()).await?),
@@ -1303,6 +1309,7 @@ pub async fn leave_mode(previous: String, next: String) -> Result<Value, String>
     if previous == "WARP" {
         if let Ok(mut g) = st().lock() {
             g.warp_tunnel = false;
+            g.warp_client_failed = false;
         }
         warp_direct_stop().await;
         warp::restore_client_mode().await;
