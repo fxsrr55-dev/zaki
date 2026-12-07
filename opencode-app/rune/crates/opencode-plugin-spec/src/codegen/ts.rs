@@ -87,6 +87,10 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     for m in &c.ui_extras {
         member(&mut o, m, false)?;
     }
+    jsdoc(&mut o, 1, "JSX element factory (`__rune_jsx`): creates a UI node or invokes a function component.", None, None);
+    o.line("    h: typeof __rune_jsx;");
+    jsdoc(&mut o, 1, "JSX Fragment sentinel (`__rune_frag`, used by `<>...</>`).", None, None);
+    o.line("    readonly Fragment: typeof __rune_frag;");
     o.line("}");
     o.blank();
 
@@ -112,6 +116,10 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
                 let lib_name = format!("{}Library", pascal_first(&g.name));
                 jsdoc(&mut o, 0, &g.doc, None, None);
                 o.line(&format!("interface {lib_name} {{"));
+                if g.name == "task" {
+                    jsdoc(&mut o, 1, "Per-VM disposal signal, aborted automatically on hot reload or plugin teardown.", None, None);
+                    o.line("    readonly signal: AbortSignal;");
+                }
                 for m in &g.members {
                     member(&mut o, m, false)?;
                 }
@@ -148,6 +156,91 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     o.line("/** Cancels a repeating timer scheduled by `setInterval` (or `setTimeout`). */");
     o.line("declare function clearInterval(id?: number | null): void;");
     o.blank();
+    o.line("/** Event delivered to `AbortSignal` listeners when aborted. */");
+    o.line("interface AbortEvent {");
+    o.line("    readonly type: \"abort\";");
+    o.line("    readonly target: AbortSignal;");
+    o.line("    readonly currentTarget: AbortSignal;");
+    o.line("}");
+    o.blank();
+    o.line("type AbortListener =");
+    o.line("    | ((this: AbortSignal, event: AbortEvent) => unknown)");
+    o.line("    | { handleEvent(event: AbortEvent): unknown };");
+    o.blank();
+    o.line("/** Standard cancellation signal provided by `AbortController`, `AbortSignal.*`, and `task.signal`. */");
+    o.line("interface AbortSignal {");
+    o.line("    readonly aborted: boolean;");
+    o.line("    readonly reason: any;");
+    o.line("    onabort: ((this: AbortSignal, event: AbortEvent) => unknown) | null;");
+    o.line("    addEventListener(type: \"abort\", listener: AbortListener, options?: { once?: boolean }): void;");
+    o.line("    removeEventListener(type: \"abort\", listener: AbortListener): void;");
+    o.line("    throwIfAborted(): void;");
+    o.line("}");
+    o.blank();
+    o.line("declare var AbortSignal: {");
+    o.line("    readonly prototype: AbortSignal;");
+    o.line("    new (): never;");
+    o.line("    abort(reason?: any): AbortSignal;");
+    o.line("    timeout(milliseconds: number): AbortSignal;");
+    o.line("    any(signals: Iterable<AbortSignal>): AbortSignal;");
+    o.line("};");
+    o.blank();
+    o.line("/** Standard controller whose `abort(reason?)` triggers its paired `AbortSignal`. */");
+    o.line("interface AbortController {");
+    o.line("    readonly signal: AbortSignal;");
+    o.line("    abort(reason?: any): void;");
+    o.line("}");
+    o.blank();
+    o.line("declare var AbortController: {");
+    o.line("    readonly prototype: AbortController;");
+    o.line("    new (): AbortController;");
+    o.line("};");
+    o.blank();
+    o.line("/** JSX Fragment sentinel (`<>...</>`). */");
+    o.line("declare const __rune_frag: unique symbol;");
+    o.line("/** JSX element factory lowered automatically from `.tsx` and `.jsx` files. */");
+    o.line("declare function __rune_jsx(");
+    o.line("    tag: string | typeof __rune_frag | ((props: any) => any),");
+    o.line("    props?: Record<string, any> | null,");
+    o.line("    ...children: any[]");
+    o.line("): UiNode;");
+    o.blank();
+    o.line("/** Ambient JSX type definitions for zero-build `.tsx` and `.jsx` PsychoScript plugins. */");
+    o.line("declare namespace JSX {");
+    o.line("    type Element = UiNode;");
+    o.line("    type ElementType =");
+    o.line("        | keyof IntrinsicElements");
+    o.line("        | ((props: any) => UiNode | UiNode[] | string | number | boolean | null | undefined);");
+    o.line("    interface IntrinsicAttributes {");
+    o.line("        key?: string | number;");
+    o.line("    }");
+    o.line("    interface ElementChildrenAttribute {");
+    o.line("        children: {};");
+    o.line("    }");
+    o.line("    type TextChild = string | number | boolean | null | undefined | TextChild[];");
+    o.line("    type RichChild = UiRichItem | boolean | null | undefined | RichChild[];");
+    o.line("    type Child = UiNode | string | number | boolean | null | undefined | Child[];");
+    o.line("    interface IntrinsicElements {");
+    for n in &c.nodes {
+        let entry = match n.name.as_str() {
+            "icon" => format!("{} & {{ children: IconName }}", n.props),
+            "text" | "shimmer" => format!("{} & {{ children?: TextChild }}", n.props),
+            "code" => format!(r#"Omit<{}, "content"> & {{ content?: string; children?: TextChild }}"#, n.props),
+            "rich" => format!("{} & {{ children?: RichChild }}", n.props),
+            _ if n.sig.contains("children:")
+                || n.sig.contains("rows:")
+                || n.sig.contains("control:")
+                || n.sig.contains("fallback:") =>
+            {
+                format!("{} & {{ children?: Child }}", n.props)
+            }
+            _ => n.props.clone(),
+        };
+        o.line(&format!("        {}: {entry};", n.name));
+    }
+    o.line("    }");
+    o.line("}");
+    o.blank();
     o.line("/** CommonJS module object for plugin entrypoints and local modules. */");
     o.line("declare var module: { exports: any };");
     o.line("declare var exports: any;");
@@ -165,11 +258,13 @@ pub fn definitions(c: &Contract) -> Result<String, String> {
     o.line("}");
     o.blank();
     o.line("declare module \"@opencode/ui\" {");
+    write_ui_namespace(&mut o, c, 1, false);
     o.line("    const ui: UiLibrary;");
     o.line("    export = ui;");
     o.line("}");
     o.blank();
     o.line("declare module \"@rune/ui\" {");
+    write_ui_namespace(&mut o, c, 1, false);
     o.line("    const ui: UiLibrary;");
     o.line("    export = ui;");
     o.line("}");
@@ -310,17 +405,25 @@ fn pascal_first(s: &str) -> String {
     }
 }
 
+fn write_ui_namespace(o: &mut Out, c: &Contract, indent: usize, declare_kw: bool) {
+    let pad = "    ".repeat(indent);
+    let inner = "    ".repeat(indent + 1);
+    let prefix = if declare_kw { "declare " } else { "" };
+    o.line(&format!("{pad}{prefix}namespace ui {{"));
+    o.line(&format!("{inner}type Token = SemanticToken;"));
+    o.line(&format!("{inner}type Color = SemanticToken | HexColor;"));
+    for name in c.types.iter().map(|t| &t.name).chain(c.enums.iter().map(|e| &e.name)) {
+        if let Some(short) = name.strip_prefix("Ui").filter(|s| !s.is_empty()) {
+            o.line(&format!("{inner}type {short} = {name};"));
+        }
+    }
+    o.line(&format!("{pad}}}"));
+}
+
 /// `plugins/types/ui.d.ts`: re-exports the `Ui*` types without their prefix (`ui.Node`).
 pub fn ui_stub(c: &Contract) -> String {
     let mut o = stub_head("@opencode/ui");
-    o.line("declare namespace ui {");
-    o.line("    type Token = SemanticToken;");
-    for name in c.types.iter().map(|t| &t.name).chain(c.enums.iter().map(|e| &e.name)) {
-        if let Some(short) = name.strip_prefix("Ui").filter(|s| !s.is_empty()) {
-            o.line(&format!("    type {short} = {name};"));
-        }
-    }
-    o.line("}");
+    write_ui_namespace(&mut o, c, 0, true);
     o.blank();
     o.line("declare const ui: UiLibrary;");
     o.line("export = ui;");
@@ -351,6 +454,9 @@ pub fn tsconfig() -> String {
     "target": "ES2022",
     "module": "Preserve",
     "moduleResolution": "Bundler",
+    "jsx": "react",
+    "jsxFactory": "__rune_jsx",
+    "jsxFragmentFactory": "__rune_frag",
     "allowJs": true,
     "checkJs": false,
     "noEmit": true,
@@ -362,7 +468,13 @@ pub fn tsconfig() -> String {
     "opencode.d.ts",
     "types/**/*.d.ts",
     "*/*.js",
-    "*/*/*.js"
+    "*/*/*.js",
+    "*/*.jsx",
+    "*/*/*.jsx",
+    "*/*.ts",
+    "*/*/*.ts",
+    "*/*.tsx",
+    "*/*/*.tsx"
   ]
 }
 "#
