@@ -13,8 +13,8 @@ Source: https://github.com/anomalyco/opencode-rune, branch `dev`.
 | | |
 | --- | --- |
 | First vendored | commit `2397e16c` / `ebdec531` (2026-11-16 / 2026-11-30), base never recorded |
-| Last synced from | `35420726` (2026-12-02); `upstream-sync-dec3` branch: three-way merge with that commit as the base |
-| Synced up to upstream | `06cf1569` (2026-12-03) |
+| Last synced from | `06cf1569` (2026-12-03); three-way merge to `d17a7119` (2026-12-07) |
+| Synced up to upstream | `d17a7119` (2026-12-07) |
 
 Known gaps after the 2026-12-02 sync (present upstream, not carried over — re-check next sync):
 
