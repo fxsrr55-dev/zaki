@@ -540,12 +540,14 @@ function ProxySection() {
 function WarpEngineSection() {
   const infinite = usePlatform().infinite
   const [engine, setEngine] = createSignal<"auto" | "client" | "builtin">("auto")
+  const [stable, setStable] = createSignal(false)
   const [note, setNote] = createSignal<string>()
 
   onMount(() =>
     void infinite?.getOptions().then((options) => {
       const value = options.warpEngine
       setEngine(value === "client" || value === "builtin" ? value : "auto")
+      setStable(options.warpStable === true)
     }),
   )
 
@@ -561,6 +563,17 @@ function WarpEngineSection() {
             ? "Cloudflare app selected. It is used when installed; otherwise the built-in tunnel is used."
             : "Saved. The app is used when it is installed, the tunnel otherwise.",
       )
+    } catch (error) {
+      setNote(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  const toggleStable = async (next: boolean) => {
+    if (!infinite) return
+    try {
+      const saved = await infinite.setOptions({ ...(await infinite.getOptions()), warpStable: next })
+      setStable(saved.warpStable === true)
+      setNote("Saved. Turn WARP off and on again to apply it.")
     } catch (error) {
       setNote(error instanceof Error ? error.message : String(error))
     }
@@ -596,6 +609,12 @@ function WarpEngineSection() {
             </button>
           )}
         </For>
+        <ToggleRow
+          title="Reinforced WARP for restrictive networks"
+          hint="Fixes WARP dropping on some Wi-Fi networks: more Cloudflare endpoints and tighter timings. Off keeps the previous behavior."
+          checked={stable()}
+          onChange={(next) => void toggleStable(next)}
+        />
         <Show when={note()}>{(value) => <span class="text-12-regular text-v2-text-text-muted">{value()}</span>}</Show>
       </div>
     </Card>
