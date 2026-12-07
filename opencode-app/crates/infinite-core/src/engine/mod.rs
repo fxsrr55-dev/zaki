@@ -98,6 +98,8 @@ pub(self) struct Saved {
     burned: Vec<String>,
     burned_at: f64,
     warp_engine: String,
+    /// Opt-in WARP hardening: MTU/keepalive, wider endpoint pool, per-endpoint check, handshake timings.
+    warp_stable: bool,
     /// The hosted proxy the URnetwork mode is using, with its token in the userinfo, and the client
     /// id the API knows it by. Kept between runs so coming back needs no API call.
     urn_proxy: String,
@@ -226,6 +228,11 @@ fn attempts_of(v: Option<&Value>) -> i64 {
     }
 }
 
+/// Opt-in WARP hardening (see `Saved::warp_stable`). Off keeps the behavior from before it.
+pub(crate) fn warp_stable() -> bool {
+    load_saved().warp_stable
+}
+
 pub(self) fn load_saved() -> Saved {
     let mut guard = match st().lock() {
         Ok(g) => g,
@@ -295,6 +302,7 @@ pub(self) fn load_saved() -> Saved {
                 Some("builtin") => "builtin".into(),
                 _ => "auto".into(),
             },
+            warp_stable: raw["warpStable"].as_bool().unwrap_or(false),
             urn_proxy: raw["urnProxy"].as_str().unwrap_or("").to_string(),
             urn_client: raw["urnClient"].as_str().unwrap_or("").to_string(),
         },
@@ -341,6 +349,7 @@ pub(self) fn save_saved(s: &Saved) {
         "autoRoute": s.auto_route,
         "urnProxy": s.urn_proxy,
         "urnClient": s.urn_client,
+        "warpStable": s.warp_stable,
     });
     // Written beside the file and renamed over it, so a reader never sees it half-written.
     // Windows refuses the rename while another process reads the file; then it is written in place.
@@ -564,6 +573,7 @@ pub fn get_options() -> Result<Value, String> {
         "warpEngine": s.warp_engine,
         "burned": s.burned.len(),
         "autoRoute": s.auto_route,
+        "warpStable": s.warp_stable,
     }))
 }
 
@@ -699,6 +709,9 @@ pub async fn set_options(next: Value) -> Result<Value, String> {
         Some("builtin") => "builtin".into(),
         _ => "auto".into(),
     };
+    if let Some(b) = next["warpStable"].as_bool() {
+        s.warp_stable = b;
+    }
     save_saved(&s);
     Ok(js::undefined())
 }
@@ -1255,7 +1268,7 @@ pub async fn switch_mode(next: String) -> Result<Value, String> {
         mode_live(&mode).await
     };
     let plan = plan_switch(&previous, &mode, settled);
-    let plan = if plan == SwitchPlan::Noop && mode == "WARP" && warp::trace_warp().await.is_none() {
+    let plan = if warp_stable() && plan == SwitchPlan::Noop && mode == "WARP" && warp::trace_warp().await.is_none() {
         SwitchPlan::Retry
     } else {
         plan

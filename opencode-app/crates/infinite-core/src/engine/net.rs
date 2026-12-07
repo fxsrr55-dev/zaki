@@ -371,8 +371,10 @@ fn gate_direct(mut client: TcpStream, head: &[u8], is_connect: bool) {
 /// Sends `reply` to the client, then pipes both ways. The streams are listed so a mode change
 /// (`drop_gate_tunnels`) cuts them.
 fn splice(mut client: TcpStream, mut up: TcpStream, reply: &[u8]) {
-    let _ = client.set_nodelay(true);
-    let _ = up.set_nodelay(true);
+    if super::warp_stable() {
+        let _ = client.set_nodelay(true);
+        let _ = up.set_nodelay(true);
+    }
     let _ = up.set_read_timeout(None);
     let _ = up.set_write_timeout(None);
     if client.write_all(reply).is_err() {
