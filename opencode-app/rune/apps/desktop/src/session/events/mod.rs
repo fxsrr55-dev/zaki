@@ -540,6 +540,8 @@ impl App {
             if matches!(&*self.route, Route::Session { id, .. } if id == &sid) {
                 changed |= crate::connect::on_step_failed(self, data);
             }
+        } else if matches!(ty, "session.error" | "session.retry.scheduled") {
+            crate::surfaces::infinite::on_step_failed(self, &sid, data);
         }
         if ty.starts_with("session.") && !sid.is_empty() {
             if ty == "session.step.started" {

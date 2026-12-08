@@ -34,14 +34,14 @@ use std::collections::{HashMap, HashSet};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tor_proxy::{
     pick_proxy, proxy_works, refill_pool, rotate_proxy, rotate_socks, rotate_tor, rotate_vpn,
     start_tor, stop_tor,
 };
-use warp::{connect_warp, rotate_warp, warp_direct_stop, warp_proxy};
+use warp::{connect_warp, warp_direct_stop, warp_proxy};
 
 const WARP_PORT: u16 = 40000;
 const WARP_DIRECT_PORT: u16 = 40001;
@@ -974,8 +974,12 @@ pub async fn prepare_mode() -> Result<Value, String> {
 
 /// Port of `rotate` (`infinite.ts:1134`).
 pub async fn rotate(m: String) -> Result<Value, String> {
+    rotate_cancellable(m, None).await
+}
+
+pub(crate) async fn rotate_cancellable(m: String, cancel_at: Option<u64>) -> Result<Value, String> {
     match m.as_str() {
-        "WARP" => Ok(rotate_warp().await),
+        "WARP" => Ok(warp::rotate_warp_cancellable(cancel_at).await),
         "TOR" => Ok(rotate_tor().await),
         "PROXY" => Ok(rotate_proxy().await),
         "SOCKS" => Ok(rotate_socks().await),
@@ -1178,16 +1182,125 @@ pub fn cancel_rotation() {
     rotate_cancel_epoch().fetch_add(1, Ordering::SeqCst);
 }
 
+pub(crate) fn is_cancelled(cancel_at: Option<u64>) -> bool {
+    cancel_at.is_some_and(rotation_cancelled)
+}
+
+pub(crate) async fn cancellable_sleep(dur: Duration, cancel_at: Option<u64>) -> bool {
+    let until = Instant::now() + dur;
+    while Instant::now() < until {
+        if is_cancelled(cancel_at) {
+            return true;
+        }
+        let rem = until.saturating_duration_since(Instant::now());
+        tokio::time::sleep(rem.min(Duration::from_millis(200))).await;
+    }
+    is_cancelled(cancel_at)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatusEvent {
+    pub rotating: bool,
+    pub recovering: Option<bool>,
+    pub attempt: Option<u64>,
+    pub budget: Option<u64>,
+    pub forever: bool,
+    pub message: String,
+    pub ip: Option<String>,
+}
+
+pub type StatusHook = Arc<dyn Fn(StatusEvent) + Send + Sync>;
+
+static STATUS_HOOK: OnceLock<Mutex<Option<StatusHook>>> = OnceLock::new();
+static ACTIVE_ROTATIONS: AtomicUsize = AtomicUsize::new(0);
+static RECOVERING_ROTATIONS: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_status_hook(hook: StatusHook) {
+    let lock = STATUS_HOOK.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = lock.lock() {
+        *g = Some(hook);
+    }
+}
+
+pub fn is_rotating() -> bool {
+    ACTIVE_ROTATIONS.load(Ordering::SeqCst) > 0
+}
+
+pub fn is_recovering() -> bool {
+    RECOVERING_ROTATIONS.load(Ordering::SeqCst) > 0
+}
+
+pub(crate) fn emit_status_event(mut ev: StatusEvent) {
+    if !ev.message.is_empty() {
+        let _ = auto_status(ev.message.clone(), None, None);
+    }
+    if ev.recovering.is_none() && is_recovering() {
+        ev.recovering = Some(true);
+    }
+    let hook = STATUS_HOOK
+        .get()
+        .and_then(|m| m.lock().ok().and_then(|g| g.clone()));
+    if let Some(cb) = hook {
+        cb(ev);
+    }
+}
+
+pub(crate) struct RotationGuard;
+
+impl RotationGuard {
+    pub(crate) fn enter() -> Self {
+        ACTIVE_ROTATIONS.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for RotationGuard {
+    fn drop(&mut self) {
+        ACTIVE_ROTATIONS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub(crate) struct RecoveryGuard {
+    released: bool,
+}
+
+impl RecoveryGuard {
+    pub(crate) fn enter() -> Self {
+        RECOVERING_ROTATIONS.fetch_add(1, Ordering::SeqCst);
+        Self { released: false }
+    }
+
+    pub(crate) fn finish(mut self) {
+        self.released = true;
+        RECOVERING_ROTATIONS.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+impl Drop for RecoveryGuard {
+    fn drop(&mut self) {
+        if !self.released {
+            RECOVERING_ROTATIONS.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Refreshes lock activity timestamp while a long rotation is actively progressing so `LOCK_TTL_MS`
+/// does not expire mid-rotation.
+pub(crate) fn touch_lock() {
+    if let Ok(mut g) = st().lock()
+        && g.locked
+    {
+        g.locked_since = now_ms();
+    }
+}
+
 /// "Rotate until it works", past the normal attempt budget: a short fixed pause between tries so
 /// back-to-back WARP registrations and probe sessions do not run Cloudflare into 429s.
 pub(crate) const FOREVER_PAUSE: Duration = Duration::from_secs(2);
 
 /// Waits `FOREVER_PAUSE`, returning at once when Stop cancels the rotation.
 pub(crate) async fn forever_pause(cancel_at: u64) {
-    let until = Instant::now() + FOREVER_PAUSE;
-    while Instant::now() < until && !rotation_cancelled(cancel_at) {
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
+    let _ = cancellable_sleep(FOREVER_PAUSE, Some(cancel_at)).await;
 }
 
 fn switch_lock() -> &'static tokio::sync::Mutex<()> {
@@ -1448,8 +1561,10 @@ pub async fn check_ip() -> Result<Value, String> {
         return Ok(serde_json::json!({ "ok": false, "message": "connecting…" }));
     }
     let ip = net::exit_ip(url.as_deref(), "10", 20_000).await;
+    let active_rotation = is_rotating() || st().lock().ok().is_some_and(|g| g.locked);
     if ip.is_none()
         && mode == "WARP"
+        && !active_rotation
         && let Ok(epoch_val) = lock(None, None)
         && let Some(epoch) = epoch_val.as_f64()
     {
@@ -1571,15 +1686,23 @@ pub fn cli_command() -> Option<Vec<String>> {
 }
 
 /// One probe, with a transport hiccup retried once so a stale socket is not read as a limit.
-async fn probe_state(command: Vec<String>) -> String {
-    let mut state = probe_ip_impl(command.clone(), None)
+async fn probe_state(command: Vec<String>, cancel_at: Option<u64>) -> String {
+    let mut state = probe_ip_impl(command.clone(), None, cancel_at)
         .await
         .unwrap_or_else(|_| "failed".into());
+    if state == "stopped" || is_cancelled(cancel_at) {
+        return "stopped".into();
+    }
     if state == "retry" {
-        tokio::time::sleep(Duration::from_millis(700)).await;
-        state = probe_ip_impl(command, None)
+        if cancellable_sleep(Duration::from_millis(700), cancel_at).await {
+            return "stopped".into();
+        }
+        state = probe_ip_impl(command, None, cancel_at)
             .await
             .unwrap_or_else(|_| "failed".into());
+        if state == "stopped" || is_cancelled(cancel_at) {
+            return "stopped".into();
+        }
         if state == "retry" {
             state = "failed".into();
         }
@@ -1587,10 +1710,46 @@ async fn probe_state(command: Vec<String>) -> String {
     state
 }
 
+pub(crate) fn attempt_label(attempt: i64, budget: i64, forever: bool) -> String {
+    if forever {
+        format!("attempt {attempt} (until success)")
+    } else {
+        format!("attempt {attempt}/{budget}")
+    }
+}
+
+pub(crate) fn emit_rotate_progress(
+    attempt: i64,
+    budget: i64,
+    forever: bool,
+    message: String,
+    ip: Option<String>,
+) {
+    emit_status_event(StatusEvent {
+        rotating: true,
+        recovering: None,
+        attempt: Some(attempt.max(1) as u64),
+        budget: (!forever).then_some(budget.max(1) as u64),
+        forever,
+        message,
+        ip,
+    });
+}
+
+fn stopped_value(mode: String) -> Value {
+    serde_json::json!({
+        "ok": false,
+        "stopped": true,
+        "mode": mode,
+        "message": "Stopped."
+    })
+}
+
 /// Rotates until the free model really answers on the new address. This is what makes "the limit
 /// is back" true instead of hopeful: an address that answers "limit" is spent, so the next one is
 /// tried, up to `max_tries` addresses. With nothing connected it connects WARP first.
 pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String> {
+    let _rotating = RotationGuard::enter();
     let start = switch_ticket();
     let cancel_at = rotate_cancel_token();
     let before = load_saved().mode;
@@ -1606,31 +1765,32 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
         }));
     }
     if rotation_cancelled(cancel_at) {
-        return Ok(serde_json::json!({
-            "ok": false,
-            "stopped": true,
-            "mode": before,
-            "message": "Stopped."
-        }));
+        return Ok(stopped_value(before));
     }
+    touch_lock();
+    let budget = max_tries.max(1);
+    let init_forever = load_saved().rotate_forever;
+    let init_mode = if direct { "Auto" } else { probe::mode_label(&before) };
+    emit_rotate_progress(
+        1,
+        budget,
+        init_forever,
+        format!("Changing {init_mode} IP — {}…", attempt_label(1, budget, init_forever)),
+        None,
+    );
     let mut net = if direct {
         auto_connect().await?
     } else {
         // Under the switch lock, so a mode click cannot interleave with the rotation.
         let _guard = switch_lock().lock().await;
-        let rotated = remember_result(rotate(before.clone()).await?);
+        let rotated = remember_result(rotate_cancellable(before.clone(), Some(cancel_at)).await?);
         if honour_cut(start, &before).await {
             return Ok(superseded());
         }
         rotated
     };
-    if rotation_cancelled(cancel_at) {
-        return Ok(serde_json::json!({
-            "ok": false,
-            "stopped": true,
-            "mode": load_saved().mode,
-            "message": "Stopped."
-        }));
+    if rotation_cancelled(cancel_at) || net["stopped"].as_bool() == Some(true) {
+        return Ok(stopped_value(load_saved().mode));
     }
     let rotated = net["ok"].as_bool() == Some(true);
     if !rotated {
@@ -1641,12 +1801,23 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
         net["mode"] = Value::String(load_saved().mode);
         return Ok(net);
     };
-    let budget = max_tries.max(1);
     let mut state = if rotated {
-        probe_state(command.clone()).await
+        let ip_s = net["ip"].as_str().map(ToOwned::to_owned);
+        let ip_label = ip_s.as_deref().unwrap_or("new IP");
+        emit_rotate_progress(
+            1,
+            budget,
+            load_saved().rotate_forever,
+            format!("Testing {ip_label} — {}…", attempt_label(1, budget, load_saved().rotate_forever)),
+            ip_s,
+        );
+        probe_state(command.clone(), Some(cancel_at)).await
     } else {
         "failed".to_string()
     };
+    if state == "stopped" || rotation_cancelled(cancel_at) {
+        return Ok(stopped_value(load_saved().mode));
+    }
     let mut tries = 1;
     // Rotations or probes that failed in a row. Under Auto, two of them hand over to the next route
     // instead of spending every attempt on a route that is down.
@@ -1655,15 +1826,20 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     // tested is one spent attempt, not the end of the search.
     while state != "ok" && (load_saved().rotate_forever || tries < budget) {
         if rotation_cancelled(cancel_at) {
-            return Ok(serde_json::json!({
-                "ok": false,
-                "stopped": true,
-                "mode": load_saved().mode,
-                "message": "Stopped."
-            }));
+            return Ok(stopped_value(load_saved().mode));
         }
+        touch_lock();
         let forever = load_saved().rotate_forever;
+        let next_try = tries + 1;
         if forever && tries >= budget {
+            let reason = if state == "limit" { "IP limited" } else { "IP failed" };
+            emit_rotate_progress(
+                tries,
+                budget,
+                forever,
+                format!("{reason}, waiting 2s before {}…", attempt_label(next_try, budget, forever)),
+                net["ip"].as_str().map(ToOwned::to_owned),
+            );
             forever_pause(cancel_at).await;
             if rotation_cancelled(cancel_at) {
                 continue;
@@ -1684,51 +1860,78 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
                 }
             }
             fails = 0;
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            if cancellable_sleep(Duration::from_secs(1), Some(cancel_at)).await {
+                return Ok(stopped_value(load_saved().mode));
+            }
             continue;
         }
+        let cur_mode = load_saved().mode;
+        let mode_lbl = probe::mode_label(&cur_mode);
+        let prev_note = if state == "limit" {
+            "Previous IP limited. "
+        } else if state == "failed" {
+            "Previous try failed. "
+        } else {
+            ""
+        };
+        emit_rotate_progress(
+            next_try,
+            budget,
+            forever,
+            format!("{prev_note}Changing {mode_lbl} IP — {}…", attempt_label(next_try, budget, forever)),
+            None,
+        );
         let again = {
             let _guard = switch_lock().lock().await;
             let current = load_saved().mode;
             if current.is_empty() || current == "NONE" {
                 break;
             }
-            let rotated = rotate(current.clone()).await.map(remember_result).unwrap_or(Value::Null);
+            let rotated = rotate_cancellable(current.clone(), Some(cancel_at))
+                .await
+                .map(remember_result)
+                .unwrap_or(Value::Null);
             if honour_cut(start, &current).await {
                 return Ok(superseded());
             }
             rotated
         };
-        if rotation_cancelled(cancel_at) {
-            return Ok(serde_json::json!({
-                "ok": false,
-                "stopped": true,
-                "mode": load_saved().mode,
-                "message": "Stopped."
-            }));
+        if rotation_cancelled(cancel_at) || again["stopped"].as_bool() == Some(true) {
+            return Ok(stopped_value(load_saved().mode));
         }
         tries += 1;
         if again["ok"].as_bool() != Some(true) {
             fails += 1;
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            if cancellable_sleep(Duration::from_secs(1), Some(cancel_at)).await {
+                return Ok(stopped_value(load_saved().mode));
+            }
             continue;
         }
         net = again;
-        state = probe_state(command.clone()).await;
+        let ip_s = net["ip"].as_str().map(ToOwned::to_owned);
+        let ip_label = ip_s.as_deref().unwrap_or("new IP");
+        emit_rotate_progress(
+            tries,
+            budget,
+            forever,
+            format!("Testing {ip_label} — {}…", attempt_label(tries, budget, forever)),
+            ip_s,
+        );
+        state = probe_state(command.clone(), Some(cancel_at)).await;
+        if state == "stopped" || rotation_cancelled(cancel_at) {
+            return Ok(stopped_value(load_saved().mode));
+        }
         if state == "failed" {
             fails += 1;
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            if cancellable_sleep(Duration::from_secs(1), Some(cancel_at)).await {
+                return Ok(stopped_value(load_saved().mode));
+            }
         } else {
             fails = 0;
         }
     }
     if rotation_cancelled(cancel_at) {
-        return Ok(serde_json::json!({
-            "ok": false,
-            "stopped": true,
-            "mode": load_saved().mode,
-            "message": "Stopped."
-        }));
+        return Ok(stopped_value(load_saved().mode));
     }
     // A spent route stays the route the person chose: no jump to another mode. Auto already means
     // WARP with Direct behind it, so the only fallback lives there.
@@ -1839,7 +2042,7 @@ pub(super) async fn auto_next(command: &[String]) -> Option<Value> {
         if v["superseded"].as_bool() == Some(true) {
             return Some(v);
         }
-        if v["ok"].as_bool() == Some(true) && probe_state(command.to_vec()).await == "ok" {
+        if v["ok"].as_bool() == Some(true) && probe_state(command.to_vec(), None).await == "ok" {
             return Some(remember_result(v));
         }
     }
@@ -1870,7 +2073,7 @@ pub async fn new_ip() -> Result<Value, String> {
 
 /// Port of `probeIp` (`infinite.ts:1304`).
 pub async fn probe_ip(command: Vec<String>, model: Option<Value>) -> Result<String, String> {
-    probe_ip_impl(command, model).await
+    probe_ip_impl(command, model, None).await
 }
 
 /// Port of `cleanupProbeSessions` (`infinite.ts:1373`).
@@ -2347,5 +2550,40 @@ mod tests {
         let t = std::time::Instant::now();
         rt.block_on(super::forever_pause(tok));
         assert!(t.elapsed() < super::FOREVER_PAUSE);
+    }
+
+    #[test]
+    fn touch_lock_keeps_active_rotation_locked() {
+        let _ = lock(Some("long".into()), Some(1_000.0));
+        super::touch_lock();
+        let held = st().lock().unwrap().locked_since;
+        assert!(held > 1_000.0);
+        let epoch = st().lock().unwrap().lock_epoch as f64;
+        let _ = unlock_epoch(epoch);
+    }
+
+    #[test]
+    fn rotation_and_recovery_guards_balance_and_emit_progress() {
+        use std::sync::{Arc, Mutex};
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        super::set_status_hook(Arc::new(move |ev| {
+            sink.lock().unwrap().push(ev);
+        }));
+        {
+            let _rot = super::RotationGuard::enter();
+            let rec = super::RecoveryGuard::enter();
+            assert!(super::is_rotating());
+            assert!(super::is_recovering());
+            super::emit_rotate_progress(3, 15, false, "Testing — attempt 3/15".into(), None);
+            rec.finish();
+            assert!(!super::is_recovering());
+        }
+        assert!(!super::is_rotating());
+        let recorded = events.lock().unwrap();
+        let last = recorded.last().unwrap();
+        assert_eq!(last.attempt, Some(3));
+        assert_eq!(last.budget, Some(15));
+        assert_eq!(last.recovering, Some(true));
     }
 }

@@ -219,6 +219,17 @@ fn token_usage_menu(stats: &infinite_core::watch::TokenStats) -> Menu {
         .hug()
 }
 
+fn rotation_counter(st: &crate::InfiniteState) -> Option<String> {
+    if st.rotation_attempt == 0 {
+        return None;
+    }
+    Some(if st.rotation_budget > 0 && !st.rotate_forever {
+        format!("{}/{}", st.rotation_attempt, st.rotation_budget)
+    } else {
+        format!("#{}", st.rotation_attempt)
+    })
+}
+
 /// Persistent session header token readout (`Total ... · IP ...`) beside the context ring.
 pub fn header_tokens<H: InfiniteHost + PopupHost + 'static>(
     s: &H,
@@ -384,7 +395,8 @@ pub fn bottom_bar<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         crate::open_dialog(s, DialogKind::SettingsBasic);
     });
 
-    let dot_color = if busy {
+    let active_busy = busy || st.bg_rotating;
+    let dot_color = if active_busy {
         p.warning
     } else if st.status_ok == Some(false) {
         p.danger
@@ -402,25 +414,31 @@ pub fn bottom_bar<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
     let busy_word = if st.status_message.starts_with("Switching connection")
         || st.status_message == "Finding a working route…"
     {
-        "Connecting…"
+        "Connecting…".to_string()
+    } else if let Some(cnt) = rotation_counter(st) {
+        if st.status_message.starts_with("Testing ") {
+            format!("Testing IP ({cnt})…")
+        } else {
+            format!("Changing IP ({cnt})…")
+        }
     } else {
-        "Changing IP…"
+        "Changing IP…".to_string()
     };
     let summary = if st.verbose_status {
         let mut parts = vec![mode_text];
         if !st.current_ip.is_empty() {
             parts.push(format!("IP {}", st.current_ip));
         }
-        if busy {
-            parts.push(busy_word.to_string());
-        } else if !st.status_message.is_empty() {
+        if !st.status_message.is_empty() {
             parts.push(st.status_message.clone());
+        } else if active_busy {
+            parts.push(busy_word);
         }
         parts.join(" · ")
     } else {
         // Short status: the mode and one word, no IP (verbose carries it), like the Electron bar.
-        let state_word = if busy {
-            busy_word
+        let state_word = if active_busy {
+            busy_word.as_str()
         } else if st.status_ok == Some(false) {
             "Not connected"
         } else if st.mode == "NONE" {
@@ -2203,6 +2221,10 @@ pub fn recovery_banner<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> Option<El> 
     } else {
         st.recovery_message.clone()
     };
+    let title = match rotation_counter(st) {
+        Some(cnt) => format!("Changing exit IP · Attempt {cnt}…"),
+        None => "Changing exit IP…".to_string(),
+    };
     Some(
         col()
             .key("infinite-recovery-banner")
@@ -2216,7 +2238,7 @@ pub fn recovery_banner<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> Option<El> 
                     .center()
                     .gap(6.0)
                     .child(el().size(8.0, 8.0).radius(4.0).fill(p.danger))
-                    .child(text("Changing exit IP…").font(BODY_MED).color(p.text)),
+                    .child(text(title).font(BODY_MED).color(p.text)),
             )
             .child(
                 row()
@@ -2486,4 +2508,23 @@ fn agents_md_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         body = body.child(status_dot_note(p, *ok, msg));
     }
     body
+}
+
+#[cfg(test)]
+mod counter_tests {
+    use super::rotation_counter;
+    use crate::InfiniteState;
+
+    #[test]
+    fn rotation_counter_formats_budget_and_forever() {
+        let mut st = InfiniteState::default();
+        assert_eq!(rotation_counter(&st), None);
+
+        st.rotation_attempt = 3;
+        st.rotation_budget = 15;
+        assert_eq!(rotation_counter(&st).as_deref(), Some("3/15"));
+
+        st.rotate_forever = true;
+        assert_eq!(rotation_counter(&st).as_deref(), Some("#3"));
+    }
 }
