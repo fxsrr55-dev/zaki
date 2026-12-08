@@ -673,6 +673,42 @@ fn toggle_row<H: InfiniteHost + 'static>(
         .child(sw)
 }
 
+fn checkbox_row<H: InfiniteHost + 'static>(
+    p: &Pal,
+    key: &str,
+    label: &str,
+    checked: bool,
+    on_press: impl Fn(&mut H, &mut Tx) + 'static,
+) -> El {
+    const CHECK_ICON: rune::Icon = rune::Icon {
+        name: "infinite-check",
+        view: 12.0,
+        body: r#"<path d="M2.5 6.2L5 8.7L9.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    };
+    let checkbox_box = el()
+        .size(18.0, 18.0)
+        .radius(4.0)
+        .center()
+        .fill(if checked { p.bg_accent } else { Color::TRANSPARENT })
+        .border(1.0, if checked { p.bg_accent } else { p.border_muted })
+        .children(checked.then(|| icon(&CHECK_ICON, 12.0).color(p.text)));
+
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .gap(8.0)
+        .center_y()
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .px(6.0)
+        .py(4.0)
+        .radius(6.0)
+        .on_press_tx(on_press)
+        .child(checkbox_box)
+        .child(text(label.to_owned()).font(BODY).color(p.text))
+}
+
 fn status_dot_note(p: &Pal, ok: bool, msg: &str) -> El {
     row()
         .gap(8.0)
@@ -892,36 +928,16 @@ fn basic_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
                 .build(kit(p)),
         );
 
-    const CHECK_ICON: rune::Icon = rune::Icon {
-        name: "infinite-check",
-        view: 12.0,
-        body: r#"<path d="M2.5 6.2L5 8.7L9.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
-    };
-    let checkbox_box = el()
-        .size(18.0, 18.0)
-        .radius(4.0)
-        .center()
-        .fill(if st.rotate_forever { p.bg_accent } else { Color::TRANSPARENT })
-        .border(1.0, if st.rotate_forever { p.bg_accent } else { p.border_muted })
-        .children(st.rotate_forever.then(|| icon(&CHECK_ICON, 12.0).color(p.text)));
-
-    let rotate_forever_btn = row()
-        .key("inf-cb-rotate-forever")
-        .role("button")
-        .gap(8.0)
-        .center_y()
-        .focus_inset(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .px(6.0)
-        .py(4.0)
-        .radius(6.0)
-        .on_press_tx(|s: &mut H, tx: &mut Tx| {
+    let rotate_forever_btn = checkbox_row::<H>(
+        p,
+        "inf-cb-rotate-forever",
+        "Rotate until it works",
+        st.rotate_forever,
+        |s, tx| {
             tx.instant();
             crate::toggle_rotate_forever(s);
-        })
-        .child(checkbox_box)
-        .child(text("Rotate until it works").font(BODY).color(p.text));
+        },
+    );
 
     let stop_forever_btn = button("Stop", ButtonVariant::Ghost)
         .on_press_tx(|s: &mut H, tx: &mut Tx| {
@@ -948,6 +964,24 @@ fn basic_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         .gap(10.0)
         .child(attempts_row)
         .child(rotate_forever_row);
+
+    let mut goal_recovery_col = col()
+        .key("inf-goal-recovery-col")
+        .w_full()
+        .gap(8.0)
+        .child(checkbox_row::<H>(
+            p,
+            "inf-cb-auto-resume-goal",
+            "Auto-resume goal on free limit",
+            st.auto_resume_goal,
+            |s, tx| {
+                tx.instant();
+                crate::toggle_auto_resume_goal(s);
+            },
+        ));
+    if let Some(note) = &st.auto_resume_goal_note {
+        goal_recovery_col = goal_recovery_col.child(text(note.clone()).font(SMALL).color(p.muted).wrap());
+    }
 
 
     let mut reset_row = row().w_full().gap(12.0).wrap().center_y().child(
@@ -1014,6 +1048,13 @@ fn basic_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
             "Auto-rotate attempts",
             "How many new IPs Auto-rotate tries, each checked on a temporary session, before it stops and tells you. More attempts find a free IP more often but can take longer. 15 to 50, default 15 — or check Rotate until it works.",
             attempts_col,
+        ))
+        .child(card_box(
+            p,
+            "inf-card-goal-recovery",
+            "Goal recovery",
+            "Off by default. Resumes a paused /goal after Auto-rotate finds a working IP only when it paused from \"Free usage limit reached\". Manual pauses, stops, and other errors stay paused.",
+            goal_recovery_col,
         ))
         .child(card_box(
             p,

@@ -170,6 +170,7 @@ pub struct InfiniteState {
     pub warp_engine: String,
     pub warp_stable: bool,
     pub rotate_forever: bool,
+    pub auto_resume_goal: bool,
     pub routes: Vec<worker::RouteDiagnostic>,
     pub history: Vec<HistoryEntry>,
     pub look: LookSettings,
@@ -185,6 +186,7 @@ pub struct InfiniteState {
     pub look_note: Option<(bool, String)>,
     pub warp_note: Option<String>,
     pub rotate_forever_note: Option<String>,
+    pub auto_resume_goal_note: Option<String>,
     pub proxy_note: Option<(bool, String)>,
     pub rotate_url_note: Option<String>,
     pub socks_note: Option<String>,
@@ -253,6 +255,7 @@ impl Default for InfiniteState {
             warp_engine: "auto".into(),
             warp_stable: false,
             rotate_forever: false,
+            auto_resume_goal: false,
             routes: Vec::new(),
             history: Vec::new(),
             token_stats: infinite_core::watch::TokenStats::default(),
@@ -266,6 +269,7 @@ impl Default for InfiniteState {
             look_note: None,
             warp_note: None,
             rotate_forever_note: None,
+            auto_resume_goal_note: None,
             proxy_note: None,
             rotate_url_note: None,
             socks_note: None,
@@ -426,6 +430,7 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 warp_engine,
                 warp_stable,
                 rotate_forever,
+                auto_resume_goal,
                 burned,
                 ok,
                 message,
@@ -444,6 +449,7 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.warp_engine = warp_engine;
                 st.warp_stable = warp_stable;
                 st.rotate_forever = rotate_forever;
+                st.auto_resume_goal = auto_resume_goal;
                 st.burned_count = burned;
                 st.attempts_input = TextEdit::new(&attempts.to_string());
                 st.country_input = TextEdit::new(&country);
@@ -530,6 +536,7 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 warp_engine,
                 warp_stable,
                 rotate_forever,
+                auto_resume_goal,
                 burned,
                 message,
                 ok,
@@ -541,6 +548,7 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.warp_engine = warp_engine;
                 st.warp_stable = warp_stable;
                 st.rotate_forever = rotate_forever;
+                st.auto_resume_goal = auto_resume_goal;
                 st.burned_count = burned;
                 // A save says nothing about the connection: the dot keeps what the last check found.
                 st.status_message = if ok { message } else { "Failed saving settings".into() };
@@ -686,6 +694,7 @@ fn options_snapshot(st: &InfiniteState) -> worker::SaveOptionsInput {
         warp_engine: st.warp_engine.clone(),
         warp_stable: st.warp_stable,
         rotate_forever: st.rotate_forever,
+        auto_resume_goal: st.auto_resume_goal,
         toggle: false,
     }
 }
@@ -708,6 +717,7 @@ fn saved_options() -> worker::SaveOptionsInput {
         warp_engine: o["warpEngine"].as_str().unwrap_or("auto").to_string(),
         warp_stable: o["warpStable"].as_bool().unwrap_or(false),
         rotate_forever: o["rotateForever"].as_bool().unwrap_or(false),
+        auto_resume_goal: o["autoResumeGoal"].as_bool().unwrap_or(false),
         toggle: true,
     }
 }
@@ -935,6 +945,25 @@ pub fn stop_rotate_forever_now(host: &mut dyn InfiniteHost) {
     st.rotate_forever_note = Some("Stopped continuous rotation and turned the option off.".into());
     st.status_message = "Stopped continuous rotation and turned the option off.".into();
     worker::spawn_stop_rotate_forever(st.tx.clone(), waker);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn toggle_auto_resume_goal(host: &mut dyn InfiniteHost) {
+    let waker = host.waker();
+    let st = host.infinite_mut();
+    if st.busy {
+        return;
+    }
+    st.busy = true;
+    st.auto_resume_goal = !st.auto_resume_goal;
+    st.auto_resume_goal_note = Some(if st.auto_resume_goal {
+        "Will automatically resume a goal only when paused by \"Free usage limit reached\".".into()
+    } else {
+        "Auto-resume goal turned off (paused goals stay paused until you click Resume).".into()
+    });
+    let mut snap = saved_options();
+    snap.auto_resume_goal = st.auto_resume_goal;
+    worker::spawn_save_options(st.tx.clone(), waker, snap);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1246,6 +1275,8 @@ pub fn restore_defaults_now(host: &mut dyn InfiniteHost) {
     st.busy = true;
     st.rotate_forever = false;
     st.rotate_forever_note = None;
+    st.auto_resume_goal = false;
+    st.auto_resume_goal_note = None;
     st.look.bg_path.clear();
     st.look.text_color.clear();
     st.look.composer_color.clear();

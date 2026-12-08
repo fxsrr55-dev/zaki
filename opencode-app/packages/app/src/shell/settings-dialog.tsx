@@ -1409,6 +1409,41 @@ function AttemptsField() {
   )
 }
 
+function GoalRecoveryField() {
+  const infinite = usePlatform().infinite
+  const [autoResumeGoal, setAutoResumeGoal] = createSignal(false)
+  const [note, setNote] = createSignal<string>()
+  onMount(() =>
+    void infinite?.getOptions().then((options) => setAutoResumeGoal(options.autoResumeGoal === true)),
+  )
+
+  const save = async (next: boolean) => {
+    const options = await infinite?.getOptions()
+    if (!options) return
+    const kept = await infinite?.setOptions({ ...options, autoResumeGoal: next })
+    setAutoResumeGoal(kept?.autoResumeGoal === true)
+    setNote(
+      next
+        ? 'Will automatically resume a goal only when paused by "Free usage limit reached".'
+        : "Auto-resume goal turned off (paused goals stay paused until you click Resume).",
+    )
+  }
+
+  return (
+    <div class="flex flex-col gap-2">
+      <label class="flex items-center gap-2 text-12-regular text-v2-text-text-muted">
+        <input
+          type="checkbox"
+          checked={autoResumeGoal()}
+          onChange={(event) => void save(event.currentTarget.checked)}
+        />
+        Auto-resume goal on free limit
+      </label>
+      <Show when={note()}>{(text) => <span class="text-12-regular text-v2-text-text-muted">{text()}</span>}</Show>
+    </div>
+  )
+}
+
 // Basic: the connection itself is picked in the bottom bar. Here are the settings that change how it behaves.
 // Restore defaults: free proxy list, Auto-rotate on, no background, theme text color; the theme itself is kept.
 function BasicSection() {
@@ -1421,7 +1456,7 @@ function BasicSection() {
     setBusy(true)
     try {
       const options = await infinite.getOptions()
-      await infinite.setOptions({ ...options, auto: true, country: "", custom: "", fast: false, rotateForever: false })
+      await infinite.setOptions({ ...options, auto: true, country: "", custom: "", fast: false, rotateForever: false, autoResumeGoal: false })
       setAutoRotate(true)
       clearBackground()
       setTextColor("")
@@ -1454,6 +1489,13 @@ function BasicSection() {
         hint="How many new IPs Auto-rotate tries, each checked on a temporary session, before it stops and tells you. More attempts find a free IP more often but can take longer. 15 to 50, default 15."
       >
         <AttemptsField />
+      </Card>
+
+      <Card
+        title="Goal recovery"
+        hint='Off by default. Resumes a paused /goal after Auto-rotate finds a working IP only when it paused from "Free usage limit reached". Manual pauses, stops, and other errors stay paused.'
+      >
+        <GoalRecoveryField />
       </Card>
 
       <Card title="Recent connection changes" hint="The last ten changes on this computer. Nothing is sent anywhere.">

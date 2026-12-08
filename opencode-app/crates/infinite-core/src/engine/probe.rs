@@ -490,6 +490,74 @@ pub(super) async fn clean_trailing_retries(session_id: &str) -> bool {
         .is_ok_and(|r| r.status().is_success())
 }
 
+/// Only auto-resume a paused `/goal` when its pause reason came from `provider.free-limit`.
+/// Manual pauses, user stops, round caps, stalls, and other failures stay paused untouched.
+pub(crate) fn is_free_limit_goal_pause(goal: &Value) -> bool {
+    if goal["status"].as_str() != Some("paused") {
+        return false;
+    }
+    let reason = goal["reason"].as_str().unwrap_or("").trim().to_ascii_lowercase();
+    reason.starts_with("the session failed:") && reason.contains("free usage limit reached")
+}
+
+async fn session_directory(
+    client: &reqwest::Client,
+    base: &str,
+    auth: &Option<String>,
+    enc_session_id: &str,
+) -> Option<String> {
+    let mut req = client.get(format!("{base}/api/session/{enc_session_id}"));
+    if let Some(a) = auth {
+        req = req.header("Authorization", a);
+    }
+    let res = req.send().await.ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let body: Value = res.json().await.ok()?;
+    body["data"]["location"]["directory"]
+        .as_str()
+        .or_else(|| body["data"]["directory"].as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+async fn is_goal_paused_by_free_limit(
+    client: &reqwest::Client,
+    base: &str,
+    auth: &Option<String>,
+    session_id: &str,
+    enc_session_id: &str,
+) -> bool {
+    let dir = session_directory(client, base, auth, enc_session_id).await;
+    let url = match dir.as_deref() {
+        Some(d) => format!(
+            "{base}/api/rpc/opencode.goal/get?location%5Bdirectory%5D={}",
+            percent_encode_component(d)
+        ),
+        None => format!("{base}/api/rpc/opencode.goal/get"),
+    };
+    let mut req = client
+        .post(url)
+        .json(&serde_json::json!({ "input": { "sessionID": session_id } }));
+    if let Some(a) = auth {
+        req = req.header("Authorization", a);
+    }
+    let Ok(res) = req.send().await else {
+        return false;
+    };
+    if !res.status().is_success() {
+        return false;
+    }
+    let body: Value = res.json().await.unwrap_or(Value::Null);
+    let goal = body
+        .get("output")
+        .filter(|v| !v.is_null())
+        .or_else(|| body.get("data").and_then(|d| d.get("output")))
+        .unwrap_or(&Value::Null);
+    is_free_limit_goal_pause(goal)
+}
+
 pub(super) async fn resume_session_impl(session_id: String) -> Result<Value, String> {
     if session_id.is_empty() {
         return Ok(Value::Bool(false));
@@ -500,29 +568,49 @@ pub(super) async fn resume_session_impl(session_id: String) -> Result<Value, Str
     let _ = clean_trailing_retries(&session_id).await;
     let client = sidecar_client(15)?;
     let enc = percent_encode_component(&session_id);
+    let mut try_goal_resume = super::load_saved().auto_resume_goal;
     for _ in 0..20 {
         let (base, pass) = st()
             .lock()
             .map(|g| (g.sidecar_url.clone(), g.sidecar_password.clone()))
             .unwrap_or((None, None));
-        let res = if let Some(base) = base {
+        if let Some(base) = base {
             let auth = pass.map(|p| format!("Basic {}", STANDARD.encode(format!("opencode:{p}"))));
+            if try_goal_resume {
+                if is_goal_paused_by_free_limit(&client, &base, &auth, &session_id, &enc).await {
+                    let mut cmd = client
+                        .post(format!("{base}/api/session/{enc}/command"))
+                        .json(&serde_json::json!({ "name": "goal", "text": "resume" }));
+                    if let Some(a) = &auth {
+                        cmd = cmd.header("Authorization", a);
+                    }
+                    match cmd.send().await {
+                        Ok(r) if r.status().is_success() => return Ok(Value::Bool(true)),
+                        Ok(r) if r.status().as_u16() < 500 => {
+                            try_goal_resume = false;
+                        }
+                        _ => {
+                            tokio::time::sleep(Duration::from_millis(500)).await;
+                            continue;
+                        }
+                    }
+                } else {
+                    try_goal_resume = false;
+                }
+            }
             let mut req = client
                 .post(format!("{base}/api/session/{enc}/synthetic"))
                 .json(&serde_json::json!({ "text": super::AUTO_RESUME_TEXT, "metadata": { "autoResume": true } }));
             if let Some(a) = &auth {
                 req = req.header("Authorization", a);
             }
-            req.send().await.ok()
-        } else {
-            None
-        };
-        if let Some(r) = res {
-            if r.status().is_success() {
-                return Ok(Value::Bool(true));
-            }
-            if r.status().as_u16() < 500 {
-                break;
+            if let Some(r) = req.send().await.ok() {
+                if r.status().is_success() {
+                    return Ok(Value::Bool(true));
+                }
+                if r.status().as_u16() < 500 {
+                    break;
+                }
             }
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -908,5 +996,34 @@ mod probe_session_tests {
         assert!(id.starts_with("ses_probe"));
         assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
         assert_ne!(id, probe_session_id());
+    }
+
+    #[test]
+    fn goal_auto_resume_only_matches_free_limit_pause() {
+        use super::is_free_limit_goal_pause;
+        assert!(is_free_limit_goal_pause(&serde_json::json!({
+            "status": "paused",
+            "reason": "The session failed: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models."
+        })));
+        assert!(!is_free_limit_goal_pause(&serde_json::json!({
+            "status": "active",
+            "reason": "The session failed: Free usage limit reached."
+        })));
+        assert!(!is_free_limit_goal_pause(&serde_json::json!({
+            "status": "paused",
+            "reason": "Paused by the user"
+        })));
+        assert!(!is_free_limit_goal_pause(&serde_json::json!({
+            "status": "paused",
+            "reason": "Stopped by the user"
+        })));
+        assert!(!is_free_limit_goal_pause(&serde_json::json!({
+            "status": "paused",
+            "reason": "The session failed: Context window exceeded."
+        })));
+        assert!(!is_free_limit_goal_pause(&serde_json::json!({
+            "status": "paused",
+            "reason": "Reached the limit of 50 rounds"
+        })));
     }
 }

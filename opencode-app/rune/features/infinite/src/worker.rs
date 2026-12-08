@@ -264,6 +264,7 @@ pub enum WorkerMsg {
         warp_engine: String,
         warp_stable: bool,
         rotate_forever: bool,
+        auto_resume_goal: bool,
         burned: usize,
         ok: bool,
         message: String,
@@ -304,6 +305,7 @@ pub enum WorkerMsg {
         warp_engine: String,
         warp_stable: bool,
         rotate_forever: bool,
+        auto_resume_goal: bool,
         burned: usize,
         message: String,
         ok: bool,
@@ -501,6 +503,7 @@ pub fn spawn_boot(
         let warp_engine = opts["warpEngine"].as_str().unwrap_or("auto").to_string();
         let warp_stable = opts["warpStable"].as_bool().unwrap_or(false);
         let rotate_forever = opts["rotateForever"].as_bool().unwrap_or(false);
+        let auto_resume_goal = opts["autoResumeGoal"].as_bool().unwrap_or(false);
         let burned = opts["burned"].as_u64().unwrap_or(0) as usize;
 
         let checked = if prep.is_object() {
@@ -544,6 +547,7 @@ pub fn spawn_boot(
                 warp_engine,
                 warp_stable,
                 rotate_forever,
+                auto_resume_goal,
                 burned,
                 ok,
                 message,
@@ -891,6 +895,7 @@ pub fn spawn_stop_rotate_forever(tx: mpsc::Sender<WorkerMsg>, waker: Option<Wake
                 warp_engine: saved["warpEngine"].as_str().unwrap_or("auto").to_string(),
                 warp_stable: saved["warpStable"].as_bool().unwrap_or(false),
                 rotate_forever: false,
+                auto_resume_goal: saved["autoResumeGoal"].as_bool().unwrap_or(false),
                 burned: saved["burned"].as_u64().unwrap_or(0) as usize,
                 message: msg,
                 ok: true,
@@ -940,6 +945,7 @@ pub struct SaveOptionsInput {
     pub warp_engine: String,
     pub warp_stable: bool,
     pub rotate_forever: bool,
+    pub auto_resume_goal: bool,
     /// Saved by a toggle: the answer leaves the text boxes alone.
     pub toggle: bool,
 }
@@ -970,6 +976,7 @@ pub fn spawn_save_and_reapply(
             obj.insert("warpEngine".into(), Value::String(input.warp_engine));
             obj.insert("warpStable".into(), Value::Bool(input.warp_stable));
             obj.insert("rotateForever".into(), Value::Bool(input.rotate_forever));
+            obj.insert("autoResumeGoal".into(), Value::Bool(input.auto_resume_goal));
         }
         let ok = infinite_core::engine::set_options(opts).await.is_ok();
         let saved = infinite_core::engine::get_options().unwrap_or_else(|_| json!({}));
@@ -988,6 +995,7 @@ pub fn spawn_save_and_reapply(
                 warp_engine: saved["warpEngine"].as_str().unwrap_or("auto").to_string(),
                 warp_stable: saved["warpStable"].as_bool().unwrap_or(input.warp_stable),
                 rotate_forever: saved["rotateForever"].as_bool().unwrap_or(input.rotate_forever),
+                auto_resume_goal: saved["autoResumeGoal"].as_bool().unwrap_or(input.auto_resume_goal),
                 burned: saved["burned"].as_u64().unwrap_or(0) as usize,
                 message: if ok { "Infinite settings saved".into() } else { "Failed saving settings".into() },
                 ok,
@@ -1165,6 +1173,7 @@ pub fn spawn_use_free_list(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                 warp_engine: saved["warpEngine"].as_str().unwrap_or("auto").to_string(),
                 warp_stable: saved["warpStable"].as_bool().unwrap_or(false),
                 rotate_forever: saved["rotateForever"].as_bool().unwrap_or(false),
+                auto_resume_goal: saved["autoResumeGoal"].as_bool().unwrap_or(false),
                 burned: saved["burned"].as_u64().unwrap_or(0) as usize,
                 message: "Cleared custom list. Proxy uses the free list.".into(),
                 ok,
@@ -1233,6 +1242,7 @@ pub fn spawn_restore_defaults(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>)
             obj.insert("auto".into(), Value::Bool(true));
             obj.insert("fast".into(), Value::Bool(false));
             obj.insert("rotateForever".into(), Value::Bool(false));
+            obj.insert("autoResumeGoal".into(), Value::Bool(false));
             obj.insert("country".into(), Value::String(String::new()));
             obj.insert("custom".into(), Value::String(String::new()));
         }
@@ -1253,6 +1263,7 @@ pub fn spawn_restore_defaults(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>)
                 warp_engine: saved["warpEngine"].as_str().unwrap_or("auto").to_string(),
                 warp_stable: saved["warpStable"].as_bool().unwrap_or(false),
                 rotate_forever: saved["rotateForever"].as_bool().unwrap_or(false),
+                auto_resume_goal: saved["autoResumeGoal"].as_bool().unwrap_or(false),
                 burned: saved["burned"].as_u64().unwrap_or(0) as usize,
                 message: "Defaults restored: free proxy list, Auto-rotate on, theme colors.".into(),
                 ok,

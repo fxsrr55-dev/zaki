@@ -102,6 +102,8 @@ pub(self) struct Saved {
     warp_stable: bool,
     /// Retry IP rotation indefinitely until a clean exit answers (stopped explicitly by user).
     rotate_forever: bool,
+    /// Opt-in: automatically run `/goal resume` when a paused goal failed from free usage limit.
+    auto_resume_goal: bool,
     /// The hosted proxy the URnetwork mode is using, with its token in the userinfo, and the client
     /// id the API knows it by. Kept between runs so coming back needs no API call.
     urn_proxy: String,
@@ -307,6 +309,7 @@ pub(self) fn load_saved() -> Saved {
             },
             warp_stable: raw["warpStable"].as_bool().unwrap_or(false),
             rotate_forever: raw["rotateForever"].as_bool().unwrap_or(false),
+            auto_resume_goal: raw["autoResumeGoal"].as_bool().unwrap_or(false),
             urn_proxy: raw["urnProxy"].as_str().unwrap_or("").to_string(),
             urn_client: raw["urnClient"].as_str().unwrap_or("").to_string(),
         },
@@ -355,6 +358,7 @@ pub(self) fn save_saved(s: &Saved) {
         "urnClient": s.urn_client,
         "warpStable": s.warp_stable,
         "rotateForever": s.rotate_forever,
+        "autoResumeGoal": s.auto_resume_goal,
     });
     // Written beside the file and renamed over it, so a reader never sees it half-written.
     // Windows refuses the rename while another process reads the file; then it is written in place.
@@ -580,6 +584,7 @@ pub fn get_options() -> Result<Value, String> {
         "autoRoute": s.auto_route,
         "warpStable": s.warp_stable,
         "rotateForever": s.rotate_forever,
+        "autoResumeGoal": s.auto_resume_goal,
     }))
 }
 
@@ -724,6 +729,9 @@ pub async fn set_options(next: Value) -> Result<Value, String> {
         if turning_off {
             cancel_rotation();
         }
+    }
+    if let Some(b) = next["autoResumeGoal"].as_bool() {
+        s.auto_resume_goal = b;
     }
     save_saved(&s);
     Ok(js::undefined())
