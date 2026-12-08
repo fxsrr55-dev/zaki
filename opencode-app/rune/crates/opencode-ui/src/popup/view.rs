@@ -84,11 +84,11 @@ pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
         let query = &s.popup().query.text;
         let menu = (search.rows)(s, query);
         // Rows that changed since the menu last lit one light their first (`refresh`).
-        let active = if menu.entries == shown.menu.entries { shown.active } else { menu.offered().first().copied() };
+        let active = super::state::relit(&shown.menu, shown.active, &menu, false);
         Some((menu, active))
     } else if let Some(live) = shown.live.as_ref() {
         let menu = live(s);
-        let active = if menu.entries == shown.menu.entries { shown.active } else { menu.offered().first().copied() };
+        let active = super::state::relit(&shown.menu, shown.active, &menu, true);
         Some((menu, active))
     } else {
         None

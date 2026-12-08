@@ -235,10 +235,40 @@ pub(super) fn refresh<S: PopupHost + 'static>(s: &mut S) {
         return;
     }
     let Some(shown) = s.popup_mut().shown.as_mut() else { return };
-    let changed = shown.menu.entries != menu.entries;
+    let live = shown.search.is_none();
+    shown.active = relit(&shown.menu, shown.active, &menu, live);
     shown.menu = menu;
-    if changed {
-        shown.active = shown.menu.offered().first().copied();
+}
+
+/// The row to light once the rows were rebuilt. A search lights its first result when its rows
+/// changed; a live menu only updates counters, so the lit row stays while it is still offered.
+pub(super) fn relit(old: &Menu, active: Option<usize>, menu: &Menu, live: bool) -> Option<usize> {
+    let offered = menu.offered();
+    if live {
+        return active.filter(|a| offered.contains(a)).or_else(|| offered.first().copied());
+    }
+    if menu.entries == old.entries { active } else { offered.first().copied() }
+}
+
+#[cfg(test)]
+mod relit_tests {
+    use super::super::menu::{Item, Menu};
+    use super::relit;
+
+    fn rows(a: &str, b: &str) -> Menu {
+        Menu::new("t").item(Item::new("a", a)).item(Item::new("b", b))
+    }
+
+    #[test]
+    fn a_live_menu_keeps_the_lit_row_when_its_counters_change() {
+        assert_eq!(relit(&rows("1", "2"), Some(1), &rows("3", "4"), true), Some(1));
+        assert_eq!(relit(&rows("1", "2"), None, &rows("3", "4"), true), Some(0));
+    }
+
+    #[test]
+    fn a_search_lights_its_first_row_when_the_rows_change() {
+        assert_eq!(relit(&rows("1", "2"), Some(1), &rows("3", "4"), false), Some(0));
+        assert_eq!(relit(&rows("1", "2"), Some(1), &rows("1", "2"), false), Some(1));
     }
 }
 
