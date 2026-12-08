@@ -4,10 +4,11 @@
 #![forbid(unsafe_code)]
 
 use crate::engine::{
-    auto_status, check_ip, cleanup_probe_sessions, decide, get_mode, get_options, hunt_ip,
-    known_ip, leave_mode, limit_retry, limit_session, lock, pending_contains, pending_insert,
-    pending_is_empty, pending_take_all, prepare_mode, proxy_env, resume_session, rotate_only,
-    rotate_until_answer, service_env, session_model, set_sidecar, unlock_epoch,
+    RecoveryGuard, StatusEvent, auto_status, check_ip, cleanup_probe_sessions, decide, get_mode,
+    get_options, hunt_ip, known_ip, leave_mode, limit_retry, limit_session, lock,
+    pending_contains, pending_insert, pending_is_empty, pending_take_all, prepare_mode, proxy_env,
+    resume_session, rotate_cancel_token, rotate_only, rotate_until_answer, rotation_cancelled,
+    service_env, session_model, set_sidecar, set_status_hook, unlock_epoch,
 };
 use crate::host;
 use serde_json::Value;
@@ -109,7 +110,7 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
 
 /// Triggers an action to restart or refresh the sidecar when the mode or IP changes.
 pub type RestartSidecarFn = Arc<dyn Fn() + Send + Sync>;
-pub type OnStatusFn = Arc<dyn Fn(String, Option<String>) + Send + Sync>;
+pub type OnStatusFn = Arc<dyn Fn(StatusEvent) + Send + Sync>;
 
 struct WatchState {
     last: f64,
@@ -158,6 +159,8 @@ pub fn start_background_watch(
     if !first {
         return;
     }
+
+    set_status_hook(Arc::clone(&on_update));
 
     let command_cli = Arc::new(|| -> Vec<String> { vec!["opencode-cli.exe".into()] });
     let rt = runtime();
@@ -232,7 +235,15 @@ pub fn start_background_watch(
                         r["message"].as_str().unwrap_or("").to_string()
                     };
                     let _ = auto_status(msg.clone(), Some(true), None);
-                    upd_wd(msg, r["ip"].as_str().map(ToOwned::to_owned));
+                    upd_wd(StatusEvent {
+                        rotating: false,
+                        recovering: None,
+                        attempt: None,
+                        budget: None,
+                        forever: false,
+                        message: msg,
+                        ip: r["ip"].as_str().map(ToOwned::to_owned),
+                    });
                 }
             }
         }
@@ -294,7 +305,18 @@ pub fn start_background_watch(
                                     }
                                 };
                                 if should_swap {
-                                    let _ = auto_status("free limit reached, changing the IP while the chat waits…".into(), None, None);
+                                    let rec_guard = RecoveryGuard::enter();
+                                    let init_msg = "Free limit reached, changing the IP while the chat waits…".to_string();
+                                    let _ = auto_status(init_msg.clone(), None, None);
+                                    upd_sse(StatusEvent {
+                                        rotating: true,
+                                        recovering: Some(true),
+                                        attempt: Some(1),
+                                        budget: None,
+                                        forever: get_options().ok().and_then(|v| v["rotateForever"].as_bool()).unwrap_or(false),
+                                        message: init_msg,
+                                        ip: None,
+                                    });
                                     if let Some(epoch) = lock(Some("limit swap".into()), Some(now_ms())).ok().and_then(|v| v.as_f64()) {
                                         let budget = get_options()
                                             .ok()
@@ -302,7 +324,18 @@ pub fn start_background_watch(
                                             .unwrap_or(15);
                                         let r = rotate_until_answer(budget).await.unwrap_or(Value::Null);
                                         let _ = unlock_epoch(epoch);
-                                        upd_sse(r["message"].as_str().unwrap_or("").into(), r["ip"].as_str().map(ToOwned::to_owned));
+                                        rec_guard.finish();
+                                        upd_sse(StatusEvent {
+                                            rotating: false,
+                                            recovering: Some(false),
+                                            attempt: r["tries"].as_u64(),
+                                            budget: None,
+                                            forever: false,
+                                            message: r["message"].as_str().unwrap_or("").into(),
+                                            ip: r["ip"].as_str().map(ToOwned::to_owned),
+                                        });
+                                    } else {
+                                        rec_guard.finish();
                                     }
                                 }
                             }
@@ -342,9 +375,21 @@ fn retry_later(
     restart_sidecar: RestartSidecarFn,
     on_update: OnStatusFn,
     command_cli: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    cancel_at: u64,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
-        tokio::time::sleep(Duration::from_millis(LIMIT_RETRY_MS)).await;
+        let mut waited = 0u64;
+        while waited < LIMIT_RETRY_MS {
+            if rotation_cancelled(cancel_at) || pending_is_empty() {
+                return;
+            }
+            let step = (LIMIT_RETRY_MS - waited).min(500);
+            tokio::time::sleep(Duration::from_millis(step)).await;
+            waited += step;
+        }
+        if rotation_cancelled(cancel_at) || pending_is_empty() {
+            return;
+        }
         trigger_rotate_async(
             "free limit still reached".into(),
             String::new(),
@@ -356,6 +401,11 @@ fn retry_later(
         )
         .await;
     })
+}
+
+fn is_limit_reason(why: &str) -> bool {
+    let lower = why.to_ascii_lowercase();
+    lower.contains("limit")
 }
 
 async fn trigger_rotate_async(
@@ -384,6 +434,7 @@ async fn trigger_rotate_async(
         // A new limit event starts a new round of automatic retries.
         wst().lock().unwrap().retries = 0;
     }
+    let rec_guard = is_limit_reason(&why).then(RecoveryGuard::enter);
     let (last, streak) = {
         let mut g = wst().lock().unwrap();
         if now - g.last > 180_000.0 {
@@ -404,7 +455,21 @@ async fn trigger_rotate_async(
     }))
     .unwrap_or(Value::Null);
     if let Some(retry_ms) = decision["retryMs"].as_f64() {
-        tokio::time::sleep(Duration::from_millis(retry_ms.max(100.0) as u64)).await;
+        drop(rec_guard);
+        let cancel_at = rotate_cancel_token();
+        let wait_ms = retry_ms.max(100.0) as u64;
+        let mut elapsed = 0u64;
+        while elapsed < wait_ms {
+            if rotation_cancelled(cancel_at) || pending_is_empty() {
+                return;
+            }
+            let chunk = (wait_ms - elapsed).min(250);
+            tokio::time::sleep(Duration::from_millis(chunk)).await;
+            elapsed += chunk;
+        }
+        if rotation_cancelled(cancel_at) || pending_is_empty() {
+            return;
+        }
         Box::pin(trigger_rotate_async(
             why,
             String::new(),
@@ -418,12 +483,18 @@ async fn trigger_rotate_async(
         return;
     }
     if decision["run"].as_bool() != Some(true) {
+        if let Some(g) = rec_guard {
+            g.finish();
+        }
         if decision["pause"].as_bool() == Some(true) {
-            let _ = auto_status(
-                "auto-rotate paused: 10 rotations in a row, it tries again in 3 minutes".into(),
-                Some(true),
-                None,
-            );
+            let msg = "auto-rotate paused: 10 rotations in a row, it tries again in 3 minutes".to_string();
+            let _ = auto_status(msg.clone(), Some(true), None);
+            on_update(StatusEvent {
+                rotating: false,
+                recovering: Some(false),
+                message: msg,
+                ..Default::default()
+            });
         }
         return;
     }
@@ -432,25 +503,35 @@ async fn trigger_rotate_async(
         g.last = now;
         g.streak += 1;
     }
-    let _ = auto_status(format!("{why}, changing the IP…"), None, None);
+    let cancel_at = rotate_cancel_token();
+    let start_msg = format!("{why}, changing the IP…");
+    let _ = auto_status(start_msg.clone(), None, None);
     let Some(epoch) = lock(Some("auto-rotate".into()), Some(now_ms()))
         .ok()
         .and_then(|v| v.as_f64())
     else {
+        if let Some(g) = rec_guard {
+            g.finish();
+        }
         return;
     };
-    let budget = get_options()
-        .ok()
-        .and_then(|v| v["attempts"].as_i64())
-        .unwrap_or(15);
+    let opts = get_options().unwrap_or(Value::Null);
+    let budget = opts["attempts"].as_i64().unwrap_or(15);
+    let forever = opts["rotateForever"].as_bool().unwrap_or(false);
+    on_update(StatusEvent {
+        rotating: true,
+        recovering: Some(is_limit_reason(&why)),
+        attempt: Some(1),
+        budget: (!forever).then_some(budget.max(1) as u64),
+        forever,
+        message: start_msg,
+        ip: None,
+    });
     // A new address is only worth resuming the chat on when the free model really answers on it;
     // an address that still says "limit" is spent, so the next one is tried before the wait ends.
     let res = rotate_until_answer(budget).await;
     let _ = unlock_epoch(epoch);
     let r = res.unwrap_or(Value::Null);
-    if !r.is_null() {
-        on_update(r["message"].as_str().unwrap_or("").into(), r["ip"].as_str().map(ToOwned::to_owned));
-    }
     // A rotation that found no working address is not a reason to wake the chats: they would each
     // drain on the same spent IP and fail with the free limit. They stay pending, and since a
     // waiting chat sends no new limit event, the rotation itself is tried again a little later.
@@ -463,15 +544,48 @@ async fn trigger_rotate_async(
             }
             again
         };
+        if let Some(g) = rec_guard {
+            g.finish();
+        }
         if again {
-            let _ = auto_status(
-                "no working address yet; waiting chats stay paused, trying again in 3 minutes".into(),
-                None,
-                None,
-            );
-            runtime().spawn(retry_later(sidecar_url, restart_sidecar, on_update, _command_cli));
+            let msg = "no working address yet; waiting chats stay paused, trying again in 3 minutes".to_string();
+            let _ = auto_status(msg.clone(), None, None);
+            on_update(StatusEvent {
+                rotating: false,
+                recovering: Some(true),
+                attempt: r["tries"].as_u64(),
+                budget: (!forever).then_some(budget.max(1) as u64),
+                forever,
+                message: msg,
+                ip: r["ip"].as_str().map(ToOwned::to_owned),
+            });
+            runtime().spawn(retry_later(sidecar_url, restart_sidecar, on_update, _command_cli, cancel_at));
+        } else if !r.is_null() {
+            on_update(StatusEvent {
+                rotating: false,
+                recovering: Some(false),
+                attempt: r["tries"].as_u64(),
+                budget: (!forever).then_some(budget.max(1) as u64),
+                forever,
+                message: r["message"].as_str().unwrap_or("").into(),
+                ip: r["ip"].as_str().map(ToOwned::to_owned),
+            });
         }
         return;
+    }
+    if let Some(g) = rec_guard {
+        g.finish();
+    }
+    if !r.is_null() {
+        on_update(StatusEvent {
+            rotating: false,
+            recovering: Some(false),
+            attempt: r["tries"].as_u64(),
+            budget: (!forever).then_some(budget.max(1) as u64),
+            forever,
+            message: r["message"].as_str().unwrap_or("").into(),
+            ip: r["ip"].as_str().map(ToOwned::to_owned),
+        });
     }
     wst().lock().unwrap().retries = 0;
     let mode = get_mode().ok().and_then(|v| v.as_str().map(ToOwned::to_owned)).unwrap_or_default();

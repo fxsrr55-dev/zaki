@@ -191,8 +191,8 @@ impl InfiniteHost for App {
 
 /// Forward session failure events for auto-rotate handling when `provider.free-limit` or rate-limits hit.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn on_step_failed(s: &mut App, _sid: &str, data: &Value) {
-    if crate::headless() || !s.infinite().auto_rotate {
+pub(crate) fn on_step_failed(s: &mut App, sid: &str, data: &Value) {
+    if crate::headless() || !s.infinite().auto_rotate || sid.starts_with("ses_probe") {
         return;
     }
     let err_ty = data["error"]["type"].as_str().unwrap_or("");
@@ -203,16 +203,34 @@ pub(crate) fn on_step_failed(s: &mut App, _sid: &str, data: &Value) {
         || msg.contains("free usage limit")
         || msg.contains("Too Many Requests");
     if is_limit {
-        start_recovering(s, "Free limit reached. Changing the IP…");
-        if !s.infinite().busy {
+        start_recovering(s, sid, "Free limit reached. Changing the IP…");
+        if !s.infinite().busy
+            && !s.infinite().bg_rotating
+            && !infinite_core::engine::is_rotating()
+        {
             rotate_now(s);
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn on_step_started(s: &mut App, _sid: &str) {
-    if !crate::headless() && s.infinite().recovering {
+pub(crate) fn on_step_started(s: &mut App, sid: &str) {
+    if crate::headless() || !s.infinite().recovering || sid.starts_with("ses_probe") {
+        return;
+    }
+    // Probe sessions and overlapping background rotations must not clear the recovery banner.
+    if s.infinite().busy
+        || s.infinite().bg_rotating
+        || infinite_core::engine::is_rotating()
+        || infinite_core::engine::is_recovering()
+    {
+        return;
+    }
+    if s.infinite()
+        .recovering_session
+        .as_deref()
+        .is_none_or(|target| target == sid)
+    {
         finish_recovering(s);
     }
 }
@@ -224,10 +242,16 @@ pub(crate) fn on_step_failed(_s: &mut App, _sid: &str, _data: &serde_json::Value
 pub(crate) fn on_step_started(_s: &mut App, _sid: &str) {}
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn composer_ui_key(s: &App) -> (bool, bool, u8, String, u8, String, String) {
+pub(crate) fn composer_ui_key(
+    s: &App,
+) -> (bool, u64, u64, bool, String, bool, u8, String, u8, String, String) {
     let inf = s.infinite();
     (
         inf.recovering,
+        inf.rotation_attempt,
+        inf.rotation_budget,
+        inf.rotate_forever,
+        inf.recovery_message.clone(),
         inf.win_dictation,
         inf.look.composer_opacity,
         inf.look.composer_color.clone(),
@@ -238,8 +262,22 @@ pub(crate) fn composer_ui_key(s: &App) -> (bool, bool, u8, String, u8, String, S
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn composer_ui_key(_s: &App) -> (bool, bool, u8, String, u8, String, String) {
-    (false, false, 100, String::new(), 100, String::new(), String::new())
+pub(crate) fn composer_ui_key(
+    _s: &App,
+) -> (bool, u64, u64, bool, String, bool, u8, String, u8, String, String) {
+    (
+        false,
+        0,
+        0,
+        false,
+        String::new(),
+        false,
+        100,
+        String::new(),
+        100,
+        String::new(),
+        String::new(),
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]

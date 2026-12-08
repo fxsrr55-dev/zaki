@@ -161,7 +161,11 @@ pub struct InfiniteState {
     pub verbose_status: bool,
     pub win_dictation: bool,
     pub busy: bool,
+    pub bg_rotating: bool,
+    pub rotation_attempt: u64,
+    pub rotation_budget: u64,
     pub recovering: bool,
+    pub recovering_session: Option<String>,
     pub recovery_message: String,
     pub status_ok: Option<bool>,
     pub status_message: String,
@@ -246,7 +250,11 @@ impl Default for InfiniteState {
             verbose_status: false,
             win_dictation: false,
             busy: false,
+            bg_rotating: false,
+            rotation_attempt: 0,
+            rotation_budget: 0,
             recovering: false,
+            recovering_session: None,
             recovery_message: "Free limit reached. Changing the IP…".into(),
             status_ok: None,
             status_message: String::new(),
@@ -490,6 +498,7 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 selected,
                 mode,
                 ok,
+                locked,
                 message,
                 ip,
                 needs_restart,
@@ -497,20 +506,36 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 generation: _,
             } => {
                 st.busy = false;
-                st.recovering = false;
-                st.selected = selected;
-                st.mode = mode;
-                st.status_ok = Some(ok);
-                st.status_message = message;
-                // A restore reports no history of its own; keep the one already on screen.
-                if !history.is_empty() {
-                    st.history = history;
-                }
-                if !ip.is_empty() {
-                    st.current_ip = ip;
-                }
-                if needs_restart {
-                    do_restart = true;
+                let bg_active = st.bg_rotating
+                    || infinite_core::engine::is_rotating()
+                    || infinite_core::engine::is_recovering();
+                if locked && bg_active {
+                    // A foreground press/trigger collided with the background rotation already in
+                    // flight: keep showing the live background progress instead of hiding it.
+                    if !st.status_message.is_empty() && st.recovering {
+                        // preserve active recovery text
+                    } else if !message.is_empty() {
+                        st.status_message = message;
+                    }
+                } else {
+                    st.recovering = false;
+                    st.recovering_session = None;
+                    st.rotation_attempt = 0;
+                    st.rotation_budget = 0;
+                    st.selected = selected;
+                    st.mode = mode;
+                    st.status_ok = Some(ok);
+                    st.status_message = message;
+                    // A restore reports no history of its own; keep the one already on screen.
+                    if !history.is_empty() {
+                        st.history = history;
+                    }
+                    if !ip.is_empty() {
+                        st.current_ip = ip;
+                    }
+                    if needs_restart {
+                        do_restart = true;
+                    }
                 }
             }
             worker::WorkerMsg::IpChecked { ok, message, ip, mode } => {
@@ -570,7 +595,6 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 message,
                 ok,
             } => {
-                st.busy = false;
                 if let Some(u) = provider_status["omnirouteUrl"].as_str().filter(|s| !s.is_empty())
                     && st.omniroute_url_input.text.trim().is_empty()
                 {
@@ -579,8 +603,8 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.provider_status = provider_status;
                 st.routes = routes;
                 st.burned_count = burned;
-                st.status_ok = Some(ok);
                 if let Some(m) = message {
+                    st.status_ok = Some(ok);
                     st.status_message = m;
                 }
             }
@@ -627,7 +651,31 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
             worker::WorkerMsg::TokensRefreshed(stats) => {
                 st.token_stats = stats;
             }
-            worker::WorkerMsg::WatchStatus { message, ip } => {
+            worker::WorkerMsg::WatchStatus {
+                rotating,
+                recovering,
+                attempt,
+                budget,
+                forever,
+                message,
+                ip,
+            } => {
+                st.bg_rotating = rotating;
+                if let Some(a) = attempt {
+                    st.rotation_attempt = a;
+                    st.rotation_budget = if forever { 0 } else { budget.unwrap_or(st.rotation_budget) };
+                } else if !rotating && !st.busy {
+                    st.rotation_attempt = 0;
+                    st.rotation_budget = 0;
+                }
+                if let Some(rec) = recovering {
+                    if rec {
+                        st.recovering = true;
+                    } else if !st.busy {
+                        st.recovering = false;
+                        st.recovering_session = None;
+                    }
+                }
                 if !message.is_empty() {
                     st.status_message = message.clone();
                     if st.recovering {
@@ -660,7 +708,7 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
             };
             worker::spawn_refresh_tokens(tx, waker.clone());
         }
-        if !host.infinite().busy && now - host.infinite().last_ip_poll >= 20.0 {
+        if !host.infinite().busy && !host.infinite().bg_rotating && now - host.infinite().last_ip_poll >= 20.0 {
             let tx = {
                 let st = host.infinite_mut();
                 st.last_ip_poll = now;
@@ -736,6 +784,20 @@ pub fn select_mode(host: &mut dyn InfiniteHost, choice: String) {
     worker::spawn_set_mode(st.tx.clone(), waker, choice);
 }
 
+fn seed_rotation_counter(st: &mut InfiniteState) {
+    st.rotation_attempt = 1;
+    st.rotation_budget = if st.rotate_forever {
+        0
+    } else {
+        st.attempts_input
+            .text
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(15)
+            .clamp(15, 50)
+    };
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub fn rotate_now(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
@@ -744,6 +806,7 @@ pub fn rotate_now(host: &mut dyn InfiniteHost) {
         return;
     }
     st.busy = true;
+    seed_rotation_counter(st);
     st.status_message = "Rotating IP…".into();
     // The engine's New IP path: it remembers the address and keeps Auto showing as Auto.
     worker::spawn_new_ip(st.tx.clone(), waker);
@@ -758,6 +821,7 @@ pub fn new_ip_now(host: &mut dyn InfiniteHost) {
         return;
     }
     st.busy = true;
+    seed_rotation_counter(st);
     st.status_message = "Getting a new IP…".into();
     worker::spawn_new_ip(st.tx.clone(), waker);
 }
@@ -779,6 +843,11 @@ pub fn stop_connection_lock(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();
     st.busy = false;
+    st.bg_rotating = false;
+    st.recovering = false;
+    st.recovering_session = None;
+    st.rotation_attempt = 0;
+    st.rotation_budget = 0;
     st.status_message = "Stopping pending connection action…".into();
     worker::spawn_stop_lock(st.tx.clone(), waker);
 }
@@ -940,7 +1009,11 @@ pub fn stop_rotate_forever_now(host: &mut dyn InfiniteHost) {
     let waker = host.waker();
     let st = host.infinite_mut();
     st.busy = false;
+    st.bg_rotating = false;
     st.recovering = false;
+    st.recovering_session = None;
+    st.rotation_attempt = 0;
+    st.rotation_budget = 0;
     st.rotate_forever = false;
     st.rotate_forever_note = Some("Stopped continuous rotation and turned the option off.".into());
     st.status_message = "Stopped continuous rotation and turned the option off.".into();
@@ -1077,15 +1150,22 @@ pub fn refresh_tokens_now(host: &mut dyn InfiniteHost) {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn start_recovering(host: &mut dyn InfiniteHost, message: &str) {
+pub fn start_recovering(host: &mut dyn InfiniteHost, sid: &str, message: &str) {
     let st = host.infinite_mut();
     st.recovering = true;
-    st.recovery_message = message.to_string();
+    if !sid.is_empty() {
+        st.recovering_session = Some(sid.to_string());
+    }
+    if !st.bg_rotating || st.recovery_message.is_empty() || st.rotation_attempt == 0 {
+        st.recovery_message = message.to_string();
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn finish_recovering(host: &mut dyn InfiniteHost) {
-    host.infinite_mut().recovering = false;
+    let st = host.infinite_mut();
+    st.recovering = false;
+    st.recovering_session = None;
 }
 
 #[cfg(not(target_arch = "wasm32"))]

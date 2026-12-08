@@ -279,6 +279,7 @@ pub enum WorkerMsg {
         selected: String,
         mode: String,
         ok: bool,
+        locked: bool,
         message: String,
         ip: String,
         needs_restart: bool,
@@ -334,6 +335,11 @@ pub enum WorkerMsg {
     },
     TokensRefreshed(infinite_core::watch::TokenStats),
     WatchStatus {
+        rotating: bool,
+        recovering: Option<bool>,
+        attempt: Option<u64>,
+        budget: Option<u64>,
+        forever: bool,
         message: String,
         ip: Option<String>,
     },
@@ -477,8 +483,20 @@ pub fn spawn_boot(
     infinite_core::watch::start_background_watch(
         sidecar_fn,
         restart_fn,
-        Arc::new(move |message, ip| {
-            send_wake(&tx_watch, &waker_watch, WorkerMsg::WatchStatus { message, ip });
+        Arc::new(move |ev| {
+            send_wake(
+                &tx_watch,
+                &waker_watch,
+                WorkerMsg::WatchStatus {
+                    rotating: ev.rotating,
+                    recovering: ev.recovering,
+                    attempt: ev.attempt,
+                    budget: ev.budget,
+                    forever: ev.forever,
+                    message: ev.message,
+                    ip: ev.ip,
+                },
+            );
         }),
     );
 
@@ -619,6 +637,7 @@ fn send_locked(tx: &mpsc::Sender<WorkerMsg>, waker: &Option<Waker>, generation: 
             selected: if auto_route() { "AUTO".into() } else { mode.clone() },
             mode,
             ok: false,
+            locked: true,
             message: format!("Another action is still running: {holder}."),
             ip: String::new(),
             needs_restart: false,
@@ -644,6 +663,7 @@ async fn send_auto(tx: &mpsc::Sender<WorkerMsg>, waker: &Option<Waker>, generati
             selected: "AUTO".into(),
             mode,
             ok,
+            locked: false,
             message: if prefix.is_empty() { message.to_string() } else { format!("{prefix} {message}") },
             ip,
             needs_restart: true,
@@ -697,6 +717,7 @@ pub fn spawn_set_mode(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, choice:
                         selected,
                         mode: current,
                         ok,
+                        locked: false,
                         message: v["message"].as_str().unwrap_or("").to_string(),
                         ip,
                         needs_restart: ok,
@@ -714,6 +735,7 @@ pub fn spawn_set_mode(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, choice:
                         selected: fallback,
                         mode: current,
                         ok: false,
+                        locked: false,
                         message: e,
                         ip: String::new(),
                         needs_restart: false,
@@ -744,6 +766,7 @@ fn spawn_cut_to_none(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                 selected: "NONE".into(),
                 mode: current_mode(),
                 ok,
+                locked: false,
                 message,
                 ip: String::new(),
                 needs_restart: ok,
@@ -789,6 +812,7 @@ pub fn spawn_new_ip(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                         selected: if auto_route() { "AUTO".into() } else { used.clone() },
                         mode: after.clone(),
                         ok,
+                        locked: false,
                         message: v["message"].as_str().unwrap_or("New IP").to_string(),
                         ip,
                         needs_restart: ok && before != after,
@@ -806,6 +830,7 @@ pub fn spawn_new_ip(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                         selected: if auto_route() { "AUTO".into() } else { after.clone() },
                         mode: after,
                         ok: false,
+                        locked: false,
                         message: e,
                         ip: String::new(),
                         needs_restart: false,
@@ -837,6 +862,7 @@ pub fn spawn_fix_connection(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
                 selected: "AUTO".into(),
                 mode,
                 ok,
+                locked: false,
                 message: v["message"].as_str().unwrap_or("No working route found").to_string(),
                 ip,
                 needs_restart: true,
@@ -849,12 +875,11 @@ pub fn spawn_fix_connection(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
 
 pub fn spawn_stop_lock(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
     ACTION_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    infinite_core::engine::cancel_rotation();
     // A running action keeps the lock until it ends (its guard frees it), as in the Electron app;
     // a new action meanwhile answers "Another action is still running". Only a stale lock is freed.
     if HELD.load(std::sync::atomic::Ordering::SeqCst) == 0 {
         let _ = infinite_core::engine::force_unlock(None);
-    } else {
-        infinite_core::engine::cancel_rotation();
     }
     infinite_core::watch::runtime().spawn(async move {
         let checked = infinite_core::engine::check_ip().await.unwrap_or(Value::Null);

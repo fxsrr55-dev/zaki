@@ -4,9 +4,10 @@ use super::net::{drop_gate_tunnels, percent_encode_component, sidecar_client};
 use super::tor_proxy::refill_pool_if_proxy;
 use super::warp::{new_warp_registration, run_warp, warp_direct_stop};
 use super::{
-    PROBE_MODEL, apply_mode, auto_status, cut_after, find_trailing_barren_resume_id, get_mode,
-    is_burned, load_saved, now_ms, pinned, proxy_env, remember_result, rotate, st, superseded,
-    switch_ticket,
+    PROBE_MODEL, apply_mode, attempt_label, auto_status, cancellable_sleep, cut_after,
+    emit_rotate_progress, find_trailing_barren_resume_id, get_mode, is_burned, is_cancelled,
+    load_saved, now_ms, pinned, proxy_env, remember_result, rotate_cancellable, st, superseded,
+    switch_ticket, touch_lock,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use futures::stream::{FuturesUnordered, StreamExt};
@@ -105,7 +106,11 @@ async fn delete_session_cli(command: &[String], id: &str) -> bool {
 pub(super) async fn probe_ip_impl(
     command: Vec<String>,
     model: Option<Value>,
+    cancel_at: Option<u64>,
 ) -> Result<String, String> {
+    if is_cancelled(cancel_at) {
+        return Ok("stopped".into());
+    }
     let m = model
         .as_ref()
         .and_then(|v| v.as_str())
@@ -117,7 +122,7 @@ pub(super) async fn probe_ip_impl(
         .unwrap_or((None, None));
 
     let (Some(base), pass) = sidecar else {
-        return probe_cli(command, m).await;
+        return probe_cli(command, m, cancel_at).await;
     };
 
     let client = sidecar_client(15)?;
@@ -168,7 +173,9 @@ pub(super) async fn probe_ip_impl(
             return "failed".to_string();
         }
         for _ in 0..80 {
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            if cancellable_sleep(Duration::from_millis(500), cancel_at).await {
+                return "stopped".to_string();
+            }
             let mut msg_req = client.get(format!("{base}/api/session/{enc_id}/message"));
             if let Some(a) = &auth {
                 msg_req = msg_req.header("Authorization", a);
@@ -227,7 +234,9 @@ pub(super) async fn probe_ip_impl(
 
     // Let the run settle before the session is deleted: deleting it mid-drain is what left the
     // client asking /inbox, /permission and /form for a session that no longer existed (the 404s).
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    if outcome != "stopped" {
+        let _ = cancellable_sleep(Duration::from_millis(800), cancel_at).await;
+    }
     // A probe is thrown away, never kept: three tries, then the next cleanup pass finds it by title.
     let mut del_ok = false;
     for attempt in 0..3 {
@@ -264,7 +273,14 @@ pub(super) async fn probe_ip_impl(
     Ok(outcome)
 }
 
-async fn probe_cli(command: Vec<String>, model: &str) -> Result<String, String> {
+async fn probe_cli(
+    command: Vec<String>,
+    model: &str,
+    cancel_at: Option<u64>,
+) -> Result<String, String> {
+    if is_cancelled(cancel_at) {
+        return Ok("stopped".into());
+    }
     let Some(first) = command.first().cloned() else {
         return Ok("failed".into());
     };
@@ -306,22 +322,30 @@ async fn probe_cli(command: Vec<String>, model: &str) -> Result<String, String> 
             cmd.creation_flags(0x0800_0000);
         }
         let Ok(mut child) = cmd.spawn() else {
-            return (false, String::new(), String::new());
+            return (false, false, String::new(), String::new());
         };
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        let ok = loop {
+        let (ok, cancelled) = loop {
+            if is_cancelled(cancel_at) {
+                let _ = child.kill();
+                let _ = child.wait();
+                break (false, true);
+            }
             match child.try_wait() {
-                Ok(Some(s)) => break s.success(),
+                Ok(Some(s)) => break (s.success(), false),
                 Ok(None) if std::time::Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(50));
                 }
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    break false;
+                    break (false, false);
                 }
             }
         };
+        if cancelled {
+            return (false, true, String::new(), String::new());
+        }
         let mut out = String::new();
         let mut err = String::new();
         if let Some(mut s) = child.stdout.take() {
@@ -332,14 +356,17 @@ async fn probe_cli(command: Vec<String>, model: &str) -> Result<String, String> 
             use std::io::Read;
             let _ = s.read_to_string(&mut err);
         }
-        (ok, out, err)
+        (ok, false, out, err)
     })
     .await
-    .unwrap_or((false, String::new(), String::new()));
+    .unwrap_or((false, false, String::new(), String::new()));
 
-    let (ok, stdout, stderr) = res;
+    let (ok, cancelled, stdout, stderr) = res;
     // Deleted on every path: a probe that answered, hit the limit, or died is not worth keeping.
     let _ = delete_session_cli(&command, &id).await;
+    if cancelled || is_cancelled(cancel_at) {
+        return Ok("stopped".into());
+    }
     if ok && stdout.to_ascii_lowercase().contains("pong") {
         return Ok("ok".into());
     }
@@ -690,6 +717,7 @@ pub(super) async fn hunt_ip_impl(
     model: Option<String>,
     time_str: Option<String>,
 ) -> Result<Value, String> {
+    let _rotating = super::RotationGuard::enter();
     let cancel_at = super::rotate_cancel_token();
     // Auto that settled on Direct has no route to walk: look for one again instead of failing.
     if get_mode()?.as_str().unwrap_or("NONE") == "NONE" && load_saved().auto_route {
@@ -699,6 +727,7 @@ pub(super) async fn hunt_ip_impl(
         if super::rotation_cancelled(cancel_at) {
             return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
         }
+        touch_lock();
         let mut net = hunt_chain(command.clone(), force_probe, model.clone(), time_str.clone(), cancel_at).await?;
         let exhausted = net
             .as_object_mut()
@@ -730,17 +759,19 @@ pub(super) async fn hunt_ip_impl(
         if !load_saved().rotate_forever || super::rotation_cancelled(cancel_at) {
             return Ok(net);
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        if cancellable_sleep(Duration::from_secs(2), Some(cancel_at)).await {
+            return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
+        }
     }
 }
 
 /// Moves to the next stage. The last stage keeps the remaining attempts instead of
 /// ending the hunt early, with a short pause so a tunnel that is still coming up gets a chance.
-async fn next_stage(stage: &mut usize, len: usize) {
+async fn next_stage(stage: &mut usize, len: usize, cancel_at: u64) {
     if *stage + 1 < len {
         *stage += 1;
     } else {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        let _ = cancellable_sleep(Duration::from_secs(1), Some(cancel_at)).await;
     }
 }
 
@@ -784,6 +815,7 @@ async fn hunt_chain(
         }
         tries = attempt;
         attempt += 1;
+        touch_lock();
         if cut_after(cut_ticket) {
             let _ = auto_status("auto-rotate stopped: no proxy (NONE).".into(), Some(true), time_str);
             return Ok(superseded());
@@ -810,28 +842,24 @@ async fn hunt_chain(
                 return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
             }
             if applied["ok"].as_bool() != Some(true) {
-                next_stage(&mut stage, chain.len()).await;
+                next_stage(&mut stage, chain.len(), cancel_at).await;
                 continue;
             }
             refill_pool_if_proxy();
         }
-        let attempt_msg = if forever {
-            format!("changing the IP - attempt {tries} (until success)…")
-        } else {
-            format!("changing the IP - attempt {tries}/{max}…")
-        };
-        let _ = auto_status(attempt_msg, None, None);
+        let attempt_msg = format!("Changing IP — {}…", attempt_label(tries, max, forever));
+        emit_rotate_progress(tries, max, forever, attempt_msg, None);
         let cur_mode = get_mode()?.as_str().unwrap_or("NONE").to_string();
         let before = st()
             .lock()
             .ok()
             .and_then(|g| g.known.get(&cur_mode).cloned());
-        let mut net = remember_result(rotate(cur_mode.clone()).await?);
+        let mut net = remember_result(rotate_cancellable(cur_mode.clone(), Some(cancel_at)).await?);
         if cut_after(cut_ticket) {
             super::none_teardown(&cur_mode).await;
             return Ok(superseded());
         }
-        if super::rotation_cancelled(cancel_at) {
+        if super::rotation_cancelled(cancel_at) || net["stopped"].as_bool() == Some(true) {
             let _ = auto_status("auto-rotate stopped by user.".into(), Some(true), time_str);
             return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
         }
@@ -844,7 +872,7 @@ async fn hunt_chain(
             if load_saved().auto_route {
                 break;
             }
-            next_stage(&mut stage, chain.len()).await;
+            next_stage(&mut stage, chain.len(), cancel_at).await;
             rotate_fails = 0;
             continue;
         }
@@ -883,20 +911,23 @@ async fn hunt_chain(
             return Ok(serde_json::json!({ "ok": true, "ip": net["ip"], "message": msg }));
         }
         let ip_label = ip.as_deref().unwrap_or("the new IP");
-        let test_msg = if forever {
-            format!("testing {ip_label} on a temporary session - attempt {tries}…")
-        } else {
-            format!("testing {ip_label} on a temporary session - attempt {tries}/{max}…")
-        };
-        let _ = auto_status(test_msg, None, None);
-        let mut state = probe_ip_impl(command.clone(), model.clone().map(Value::String)).await?;
-        if super::rotation_cancelled(cancel_at) {
+        let test_msg = format!("Testing {ip_label} — {}…", attempt_label(tries, max, forever));
+        emit_rotate_progress(tries, max, forever, test_msg, ip.clone());
+        let mut state = probe_ip_impl(command.clone(), model.clone().map(Value::String), Some(cancel_at)).await?;
+        if state == "stopped" || super::rotation_cancelled(cancel_at) {
             let _ = auto_status("auto-rotate stopped by user.".into(), Some(true), time_str);
             return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
         }
         if state == "retry" {
-            tokio::time::sleep(Duration::from_millis(700)).await;
-            state = probe_ip_impl(command.clone(), model.clone().map(Value::String)).await?;
+            if cancellable_sleep(Duration::from_millis(700), Some(cancel_at)).await {
+                let _ = auto_status("auto-rotate stopped by user.".into(), Some(true), time_str);
+                return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
+            }
+            state = probe_ip_impl(command.clone(), model.clone().map(Value::String), Some(cancel_at)).await?;
+            if state == "stopped" || super::rotation_cancelled(cancel_at) {
+                let _ = auto_status("auto-rotate stopped by user.".into(), Some(true), time_str);
+                return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
+            }
             if state == "retry" {
                 state = "failed".into();
             }
@@ -949,7 +980,7 @@ async fn hunt_chain(
             if load_saved().auto_route {
                 break;
             }
-            next_stage(&mut stage, chain.len()).await;
+            next_stage(&mut stage, chain.len(), cancel_at).await;
             broken = 0;
         }
     }

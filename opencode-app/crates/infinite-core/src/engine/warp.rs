@@ -378,22 +378,30 @@ pub(crate) async fn register_warp_profile() -> Result<Value, String> {
     }))
 }
 
-async fn verify_tunnel_trace(port: u16) -> Result<Option<(String, Option<String>)>, ()> {
+async fn verify_tunnel_trace(
+    port: u16,
+    cancel_at: Option<u64>,
+) -> Result<Option<(String, Option<String>)>, String> {
     // Off: no per-endpoint HTTPS check, as before; the caller waits for the proxy instead.
     if !warp_stable() {
         return Ok(None);
     }
     let deadline = Instant::now() + Duration::from_secs(7);
     while Instant::now() < deadline {
+        if super::is_cancelled(cancel_at) {
+            return Err("Stopped.".into());
+        }
         if let Some(found) = trace_warp_on(port).await {
             return Ok(Some(found));
         }
         if super::net::curl_missing() {
             return Ok(None);
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        if super::cancellable_sleep(Duration::from_millis(250), cancel_at).await {
+            return Err("Stopped.".into());
+        }
     }
-    Err(())
+    Err(String::new())
 }
 
 async fn try_profile_endpoints(
@@ -404,6 +412,7 @@ async fn try_profile_endpoints(
     port: u16,
     profile: &Value,
     max_endpoints: Option<usize>,
+    cancel_at: Option<u64>,
 ) -> Result<Option<(String, Option<String>)>, String> {
     let pk = profile["privateKey"].as_str().unwrap_or("");
     let peer = profile["peerKey"].as_str().unwrap_or("");
@@ -417,10 +426,14 @@ async fn try_profile_endpoints(
         endpoints.truncate(limit);
     }
     for ep in &endpoints {
+        if super::is_cancelled(cancel_at) {
+            warp_direct_stop().await;
+            return Err("Stopped.".into());
+        }
         let conf = build_wireproxy_conf(&addr_line, pk, peer, ep, port, stable);
         let _ = std::fs::write(conf_f, conf);
-        match spawn_warp_tunnel(exe, conf_f, log_f, port).await {
-            Ok(()) => match verify_tunnel_trace(port).await {
+        match spawn_warp_tunnel(exe, conf_f, log_f, port, cancel_at).await {
+            Ok(()) => match verify_tunnel_trace(port, cancel_at).await {
                 Ok(found) => {
                     if stable {
                         remember_endpoint(ep);
@@ -438,9 +451,17 @@ async fn try_profile_endpoints(
                     }
                     return Ok(found);
                 }
-                Err(()) => warp_direct_stop().await,
+                Err(msg) => {
+                    warp_direct_stop().await;
+                    if super::is_cancelled(cancel_at) || msg == "Stopped." {
+                        return Err("Stopped.".into());
+                    }
+                }
             },
-            Err(Some(e)) => return Err(e),
+            Err(Some(e)) => {
+                warp_direct_stop().await;
+                return Err(e);
+            }
             Err(None) => warp_direct_stop().await,
         }
     }
@@ -476,7 +497,11 @@ fn write_state_profile(state_f: &Path, profile: &Value) {
 pub(super) async fn warp_direct_start(
     port: u16,
     force_new: bool,
+    cancel_at: Option<u64>,
 ) -> Result<Option<(String, Option<String>)>, String> {
+    if super::is_cancelled(cancel_at) {
+        return Err("Stopped.".into());
+    }
     let exe = warp_tunnel_path();
     if !exe.exists() {
         return Err("The WARP tunnel (wireproxy) is missing from this build.".into());
@@ -500,26 +525,57 @@ pub(super) async fn warp_direct_start(
             // Register BEFORE stopping the live tunnel or replacing warp-direct.json: a 429 or
             // outage on /reg keeps the working tunnel alive instead of failing 18120 with 502.
             let fresh = seed_endpoint(register_warp_profile().await?, preferred_ep.as_deref());
+            if super::is_cancelled(cancel_at) {
+                return Err("Stopped.".into());
+            }
             warp_direct_stop().await;
-            match try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &fresh, Some(5))
-                .await
+            match try_profile_endpoints(
+                &exe,
+                &conf_f,
+                &log_f,
+                &state_f,
+                port,
+                &fresh,
+                Some(5),
+                cancel_at,
+            )
+            .await
             {
                 Ok(found) => return Ok(found),
                 Err(first_err) => {
+                    if super::is_cancelled(cancel_at) || first_err == "Stopped." {
+                        return Err("Stopped.".into());
+                    }
                     if let Ok(backup) = register_warp_profile().await {
+                        if super::is_cancelled(cancel_at) {
+                            return Err("Stopped.".into());
+                        }
                         let backup = seed_endpoint(backup, preferred_ep.as_deref());
                         if let Ok(found) = try_profile_endpoints(
-                            &exe, &conf_f, &log_f, &state_f, port, &backup, None,
+                            &exe, &conf_f, &log_f, &state_f, port, &backup, None, cancel_at,
                         )
                         .await
                         {
                             return Ok(found);
                         }
+                        if super::is_cancelled(cancel_at) {
+                            return Err("Stopped.".into());
+                        }
                     }
                     if let Some(prev) = prev_profile
-                        && try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &prev, Some(3))
-                            .await
-                            .is_ok()
+                        && !super::is_cancelled(cancel_at)
+                        && try_profile_endpoints(
+                            &exe,
+                            &conf_f,
+                            &log_f,
+                            &state_f,
+                            port,
+                            &prev,
+                            Some(3),
+                            cancel_at,
+                        )
+                        .await
+                        .is_ok()
                     {
                         if let Ok(mut g) = st().lock() {
                             g.warp_tunnel = true;
@@ -541,24 +597,36 @@ pub(super) async fn warp_direct_start(
             None => seed_endpoint(register_warp_profile().await?, preferred_ep.as_deref()),
         };
         return match try_profile_endpoints(
-            &exe, &conf_f, &log_f, &state_f, port, &profile, Some(5),
+            &exe,
+            &conf_f,
+            &log_f,
+            &state_f,
+            port,
+            &profile,
+            Some(5),
+            cancel_at,
         )
         .await
         {
             Ok(found) => Ok(found),
             Err(first_err) => {
+                if super::is_cancelled(cancel_at) || first_err == "Stopped." {
+                    return Err("Stopped.".into());
+                }
                 if let Ok(fresh) = register_warp_profile().await {
                     let fresh = seed_endpoint(fresh, preferred_ep.as_deref());
-                    if let Ok(found) =
-                        try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &fresh, None)
-                            .await
+                    if let Ok(found) = try_profile_endpoints(
+                        &exe, &conf_f, &log_f, &state_f, port, &fresh, None, cancel_at,
+                    )
+                    .await
                     {
                         return Ok(found);
                     }
                 }
                 if used_cached
+                    && !super::is_cancelled(cancel_at)
                     && let Ok(found) = try_profile_endpoints(
-                        &exe, &conf_f, &log_f, &state_f, port, &profile, None,
+                        &exe, &conf_f, &log_f, &state_f, port, &profile, None, cancel_at,
                     )
                     .await
                 {
@@ -581,7 +649,7 @@ pub(super) async fn warp_direct_start(
             p
         }
     };
-    try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &profile, None).await
+    try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &profile, None, cancel_at).await
 }
 
 /// Starts wireproxy with `conf_f` and waits until its HTTP port carries a request.
@@ -592,6 +660,7 @@ async fn spawn_warp_tunnel(
     conf_f: &std::path::Path,
     log_f: &std::path::Path,
     port: u16,
+    cancel_at: Option<u64>,
 ) -> Result<(), Option<String>> {
     // A second try only when the port was taken: a tunnel left over from another start (or another
     // copy of the app starting WARP at the same moment) is put down, and this one binds again.
@@ -624,6 +693,9 @@ async fn spawn_warp_tunnel(
         let handshake_deadline = started + Duration::from_millis(5_500);
         let deadline = started + Duration::from_secs(if stable { 10 } else { 25 });
         while Instant::now() < deadline {
+            if super::is_cancelled(cancel_at) {
+                return Err(Some("Stopped.".into()));
+            }
             let alive = st()
                 .lock()
                 .ok()
@@ -737,21 +809,37 @@ async fn should_warp_direct() -> bool {
 }
 
 /// Starts the bundled tunnel and waits for its first answer.
-async fn connect_builtin(force_new: bool) -> (Value, Option<String>) {
+async fn connect_builtin(force_new: bool, cancel_at: Option<u64>) -> (Value, Option<String>) {
+    if super::is_cancelled(cancel_at) {
+        return (serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }), None);
+    }
     if force_new && !warp_stable() {
         drop_gate_tunnels();
     }
-    let found = match warp_direct_start(WARP_DIRECT_PORT, force_new).await {
+    let found = match warp_direct_start(WARP_DIRECT_PORT, force_new, cancel_at).await {
         Ok(f) => f,
-        Err(e) => return (serde_json::json!({ "ok": false, "message": e }), None),
+        Err(e) => {
+            let stopped = e == "Stopped." || super::is_cancelled(cancel_at);
+            return (
+                serde_json::json!({ "ok": false, "stopped": stopped, "message": e }),
+                None,
+            );
+        }
     };
     if let Ok(mut g) = st().lock() {
         g.warp_tunnel = true;
     }
     let verified = match found {
         Some(pair) => Some(pair),
-        None => wait_warp_proxy().await,
+        None => wait_warp_proxy(cancel_at).await,
     };
+    if super::is_cancelled(cancel_at) {
+        if let Ok(mut g) = st().lock() {
+            g.warp_tunnel = false;
+        }
+        warp_direct_stop().await;
+        return (serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }), None);
+    }
     match verified {
         Some((ip, loc)) => (
             serde_json::json!({ "ok": true, "ip": ip, "message": "WARP active (built in)" }),
@@ -782,7 +870,7 @@ async fn client_failed(res: Value) -> (Value, Option<String>) {
         g.warp_client_failed = true;
     }
     run_warp(&["disconnect"]).await;
-    connect_builtin(false).await
+    connect_builtin(false, None).await
 }
 
 /// The trace says the request went through WARP: `warp=on`, `warp=plus` (WARP+), anything but `off`.
@@ -809,20 +897,32 @@ pub(super) async fn trace_warp() -> Option<(String, Option<String>)> {
     trace_warp_on(port).await
 }
 
-async fn wait_warp_proxy() -> Option<(String, Option<String>)> {
+async fn wait_warp_proxy(cancel_at: Option<u64>) -> Option<(String, Option<String>)> {
     let deadline = Instant::now() + Duration::from_secs(30);
     while Instant::now() < deadline {
+        if super::is_cancelled(cancel_at) {
+            return None;
+        }
         if let Some(found) = trace_warp().await {
             return Some(found);
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        if super::cancellable_sleep(Duration::from_millis(250), cancel_at).await {
+            return None;
+        }
     }
     None
 }
 
 pub(super) async fn connect_warp() -> (Value, Option<String>) {
+    connect_warp_cancellable(None).await
+}
+
+async fn connect_warp_cancellable(cancel_at: Option<u64>) -> (Value, Option<String>) {
+    if super::is_cancelled(cancel_at) {
+        return (serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }), None);
+    }
     if should_warp_direct().await {
-        return connect_builtin(false).await;
+        return connect_builtin(false, cancel_at).await;
     }
     // The bundled tunnel is put down so the app's proxy on 40000 is what answers.
     warp_direct_stop().await;
@@ -838,8 +938,10 @@ pub(super) async fn connect_warp() -> (Value, Option<String>) {
     let mut reg_ok = run_warp(&["registration", "show"]).await.0;
     if !reg_ok {
         for wait_ms in [0u64, 2000, 4000, 8000, 12000, 16000] {
-            if wait_ms > 0 {
-                tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+            if wait_ms > 0
+                && super::cancellable_sleep(Duration::from_millis(wait_ms), cancel_at).await
+            {
+                return (serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }), None);
             }
             if run_warp(&["registration", "new"]).await.0 {
                 reg_ok = true;
@@ -857,10 +959,14 @@ pub(super) async fn connect_warp() -> (Value, Option<String>) {
     if !run_warp(&["connect"]).await.0 {
         return client_failed(serde_json::json!({ "ok": false, "message": "warp-cli connect failed." })).await;
     }
-    match wait_warp_proxy().await {
+    match wait_warp_proxy(cancel_at).await {
         Some((ip, loc)) => (
             serde_json::json!({ "ok": true, "ip": ip, "message": "WARP active" }),
             loc,
+        ),
+        None if super::is_cancelled(cancel_at) => (
+            serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }),
+            None,
         ),
         None => {
             client_failed(serde_json::json!({ "ok": false, "message": "WARP does not answer on 127.0.0.1:40000." })).await
@@ -923,8 +1029,15 @@ fn registration_is_free(show: &str) -> bool {
 }
 
 pub(super) async fn new_warp_registration() -> (Value, Option<String>) {
+    new_warp_registration_cancellable(None).await
+}
+
+async fn new_warp_registration_cancellable(cancel_at: Option<u64>) -> (Value, Option<String>) {
+    if super::is_cancelled(cancel_at) {
+        return (serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }), None);
+    }
     if should_warp_direct().await {
-        return connect_builtin(true).await;
+        return connect_builtin(true, cancel_at).await;
     }
     warp_direct_stop().await;
     if let Ok(mut g) = st().lock() {
@@ -935,25 +1048,31 @@ pub(super) async fn new_warp_registration() -> (Value, Option<String>) {
     if registration_is_free(&run_warp(&["registration", "show"]).await.1) {
         run_warp(&["registration", "delete"]).await;
         for _ in 0..15 {
+            if super::is_cancelled(cancel_at) {
+                return (serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }), None);
+            }
             if !run_warp(&["registration", "show"]).await.0 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
     }
-    connect_warp().await
+    connect_warp_cancellable(cancel_at).await
 }
 
-pub(super) async fn rotate_warp() -> Value {
+pub(super) async fn rotate_warp_cancellable(cancel_at: Option<u64>) -> Value {
     let want = load_saved().country;
     let tries = if want.is_empty() { 1 } else { 8 };
     let mut last = serde_json::json!({ "ok": false, "message": "" });
     let mut last_loc = None;
     for attempt in 1..=tries {
-        let (res, loc) = new_warp_registration().await;
+        if super::is_cancelled(cancel_at) {
+            return serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." });
+        }
+        let (res, loc) = new_warp_registration_cancellable(cancel_at).await;
         last = res;
         last_loc = loc;
-        if last["ok"].as_bool() != Some(true) {
+        if last["stopped"].as_bool() == Some(true) || last["ok"].as_bool() != Some(true) {
             return last;
         }
         if want.is_empty()
