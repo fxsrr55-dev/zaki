@@ -335,7 +335,19 @@ pub fn start_background_watch(
                                             ip: r["ip"].as_str().map(ToOwned::to_owned),
                                         });
                                     } else {
+                                        // Another action held the lock, so no rotation ran. Close the
+                                        // progress event sent above or the bar keeps spinning and the
+                                        // IP poll stays off.
                                         rec_guard.finish();
+                                        upd_sse(StatusEvent {
+                                            rotating: false,
+                                            recovering: Some(false),
+                                            attempt: None,
+                                            budget: None,
+                                            forever: false,
+                                            message: String::new(),
+                                            ip: None,
+                                        });
                                     }
                                 }
                             }

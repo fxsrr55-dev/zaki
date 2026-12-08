@@ -518,6 +518,10 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                         st.status_message = message;
                     }
                 } else {
+                    // The action is over, so any progress event it sent through the engine hook is
+                    // stale: without this, a foreground rotation leaves `bg_rotating` on and the
+                    // IP poll and the limit trigger stay blocked until the next stop.
+                    st.bg_rotating = false;
                     st.recovering = false;
                     st.recovering_session = None;
                     st.rotation_attempt = 0;
