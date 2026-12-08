@@ -126,7 +126,10 @@ const LIMIT_RETRIES: u32 = 3;
 
 /// Try the rotation again later? Only while chats wait, not after a None that cut in, and a few times at most.
 fn should_retry(result: &Value, waiting: bool, retries: u32) -> bool {
-    waiting && result["superseded"].as_bool() != Some(true) && retries < LIMIT_RETRIES
+    waiting
+        && result["superseded"].as_bool() != Some(true)
+        && result["stopped"].as_bool() != Some(true)
+        && retries < LIMIT_RETRIES
 }
 
 static WATCH_STATE: OnceLock<Mutex<WatchState>> = OnceLock::new();
@@ -495,6 +498,7 @@ mod tests {
         assert!(!should_retry(&failed, false, 0), "no chat waits");
         assert!(!should_retry(&failed, true, LIMIT_RETRIES), "retries used up");
         assert!(!should_retry(&json!({ "ok": false, "superseded": true }), true, 0), "None cut in");
+        assert!(!should_retry(&json!({ "ok": false, "stopped": true }), true, 0), "user stopped");
         assert!(should_retry(&serde_json::Value::Null, true, 0), "an error result is retried too");
     }
 }

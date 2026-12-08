@@ -231,17 +231,17 @@ pub(crate) const WARP_KEEPALIVE_SECS: u16 = 15;
 /// handles restrictive Wi-Fi networks without losing established streams mid-answer.
 pub(crate) const WARP_ENDPOINTS: [&str; 12] = [
     "162.159.192.1:2408",
-    "162.159.193.1:2408",
     "162.159.195.1:2408",
+    "162.159.192.1:4198",
+    "162.159.192.1:1701",
+    "188.114.97.1:4500",
+    "162.159.192.1:4500",
+    "162.159.193.1:2408",
     "188.114.96.1:2408",
     "162.159.192.1:500",
     "162.159.193.1:500",
-    "162.159.192.1:4500",
     "162.159.193.1:4500",
-    "162.159.192.1:1701",
     "162.159.192.1:854",
-    "162.159.192.1:4198",
-    "188.114.97.1:4500",
 ];
 
 /// The four endpoints tried before the wider pool; used when the hardening is off.
@@ -251,6 +251,8 @@ const LEGACY_WARP_ENDPOINTS: [&str; 4] = [
     "162.159.192.1:1701",
     "162.159.192.1:4500",
 ];
+
+const DEFAULT_WARP_HOST: &str = "engage.cloudflareclient.com:2408";
 
 pub(crate) fn build_wireproxy_conf(
     addr_line: &str,
@@ -273,7 +275,9 @@ pub(crate) fn build_wireproxy_conf(
 pub(crate) fn endpoint_candidates(saved_ep: &str, stable: bool) -> Vec<String> {
     let all: &[&str] = if stable { &WARP_ENDPOINTS } else { &LEGACY_WARP_ENDPOINTS };
     let mut endpoints = Vec::with_capacity(all.len() + 1);
-    if !saved_ep.is_empty() {
+    // Under hardening, skip engage.cloudflareclient.com:2408 ahead of WARP_ENDPOINTS since it
+    // resolves to 162.159.192.1:2408 and duplicates WARP_ENDPOINTS[0].
+    if !saved_ep.is_empty() && (!stable || saved_ep != DEFAULT_WARP_HOST) {
         endpoints.push(saved_ep.to_string());
     }
     for &ep in all {
@@ -282,6 +286,19 @@ pub(crate) fn endpoint_candidates(saved_ep: &str, stable: bool) -> Vec<String> {
         }
     }
     endpoints
+}
+
+fn remember_endpoint(ep: &str) {
+    if !ep.is_empty()
+        && ep != DEFAULT_WARP_HOST
+        && let Ok(mut g) = st().lock()
+    {
+        g.last_warp_endpoint = Some(ep.to_string());
+    }
+}
+
+fn remembered_endpoint() -> Option<String> {
+    st().lock().ok().and_then(|g| g.last_warp_endpoint.clone())
 }
 
 pub(crate) async fn register_warp_profile() -> Result<Value, String> {
@@ -366,7 +383,7 @@ async fn verify_tunnel_trace(port: u16) -> Result<Option<(String, Option<String>
     if !warp_stable() {
         return Ok(None);
     }
-    let deadline = Instant::now() + Duration::from_secs(9);
+    let deadline = Instant::now() + Duration::from_secs(7);
     while Instant::now() < deadline {
         if let Some(found) = trace_warp_on(port).await {
             return Ok(Some(found));
@@ -386,6 +403,7 @@ async fn try_profile_endpoints(
     state_f: &Path,
     port: u16,
     profile: &Value,
+    max_endpoints: Option<usize>,
 ) -> Result<Option<(String, Option<String>)>, String> {
     let pk = profile["privateKey"].as_str().unwrap_or("");
     let peer = profile["peerKey"].as_str().unwrap_or("");
@@ -394,15 +412,24 @@ async fn try_profile_endpoints(
     let a6 = profile["address6"].as_str().filter(|s| !s.is_empty());
     let addr_line = a6.map_or_else(|| format!("{a4}/32"), |v6| format!("{a4}/32, {v6}/128"));
     let stable = warp_stable();
-    let endpoints = endpoint_candidates(saved_ep, stable);
+    let mut endpoints = endpoint_candidates(saved_ep, stable);
+    if stable && let Some(limit) = max_endpoints {
+        endpoints.truncate(limit);
+    }
     for ep in &endpoints {
         let conf = build_wireproxy_conf(&addr_line, pk, peer, ep, port, stable);
         let _ = std::fs::write(conf_f, conf);
         match spawn_warp_tunnel(exe, conf_f, log_f, port).await {
             Ok(()) => match verify_tunnel_trace(port).await {
                 Ok(found) => {
-                    // The next start goes straight to the endpoint this network answers on.
-                    if ep != saved_ep
+                    if stable {
+                        remember_endpoint(ep);
+                        // Persist only verified working profiles so a dud registration never
+                        // poisons warp-direct.json across restarts or rotations.
+                        let mut verified = profile.clone();
+                        verified["endpoint"] = Value::String(ep.clone());
+                        write_state_profile(state_f, &verified);
+                    } else if ep != saved_ep
                         && let Ok(txt) = std::fs::read_to_string(state_f)
                         && let Ok(mut v) = serde_json::from_str::<Value>(&txt)
                     {
@@ -423,6 +450,29 @@ async fn try_profile_endpoints(
     ))
 }
 
+fn read_cached_profile(state_f: &Path) -> Option<Value> {
+    let txt = std::fs::read_to_string(state_f).ok()?;
+    let v = serde_json::from_str::<Value>(&txt).ok()?;
+    v["profile"]["address6"]
+        .as_str()
+        .is_some_and(|s| !s.is_empty())
+        .then(|| v["profile"].clone())
+}
+
+fn seed_endpoint(mut profile: Value, ep: Option<&str>) -> Value {
+    if let Some(ep) = ep.filter(|s| !s.is_empty() && *s != DEFAULT_WARP_HOST) {
+        profile["endpoint"] = Value::String(ep.to_string());
+    }
+    profile
+}
+
+fn write_state_profile(state_f: &Path, profile: &Value) {
+    let _ = std::fs::write(
+        state_f,
+        serde_json::json!({ "profile": profile, "registeredAt": iso_now() }).to_string(),
+    );
+}
+
 pub(super) async fn warp_direct_start(
     port: u16,
     force_new: bool,
@@ -431,57 +481,107 @@ pub(super) async fn warp_direct_start(
     if !exe.exists() {
         return Err("The WARP tunnel (wireproxy) is missing from this build.".into());
     }
-    warp_direct_stop().await;
+    let stable = warp_stable();
     let state_f = state_dir().join("warp-direct.json");
-    if force_new {
-        let _ = std::fs::remove_file(&state_f);
-    }
-    let cached_profile = if let Ok(txt) = std::fs::read_to_string(&state_f)
-        && let Ok(v) = serde_json::from_str::<Value>(&txt)
-        && v["profile"]["address6"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty())
-    {
-        Some(v["profile"].clone())
-    } else {
-        None
-    };
-    let used_cached = cached_profile.is_some();
-    let profile = match cached_profile {
-        Some(p) => p,
-        None => {
-            let p = register_warp_profile().await?;
-            let _ = std::fs::create_dir_all(state_dir());
-            let _ = std::fs::write(
-                &state_f,
-                serde_json::json!({ "profile": p, "registeredAt": iso_now() }).to_string(),
-            );
-            p
-        }
-    };
     let _ = std::fs::create_dir_all(state_dir());
     let conf_f = state_dir().join("warp-direct.conf");
     let log_f = state_dir().join("warp-direct.log");
-    match try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &profile).await {
-        Ok(found) => Ok(found),
-        Err(first_err) if used_cached && warp_stable() => {
-            // A stale or revoked registration in warp-direct.json can fail on every endpoint;
-            // re-register once before giving up on this Wi-Fi network.
-            if let Ok(fresh) = register_warp_profile().await {
-                let _ = std::fs::write(
-                    &state_f,
-                    serde_json::json!({ "profile": fresh, "registeredAt": iso_now() }).to_string(),
-                );
-                if let Ok(found) =
-                    try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &fresh).await
+
+    if stable {
+        let prev_profile = read_cached_profile(&state_f);
+        let preferred_ep = prev_profile
+            .as_ref()
+            .and_then(|p| p["endpoint"].as_str())
+            .filter(|s| !s.is_empty() && *s != DEFAULT_WARP_HOST)
+            .map(ToOwned::to_owned)
+            .or_else(remembered_endpoint);
+
+        if force_new {
+            // Register BEFORE stopping the live tunnel or replacing warp-direct.json: a 429 or
+            // outage on /reg keeps the working tunnel alive instead of failing 18120 with 502.
+            let fresh = seed_endpoint(register_warp_profile().await?, preferred_ep.as_deref());
+            warp_direct_stop().await;
+            match try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &fresh, Some(5))
+                .await
+            {
+                Ok(found) => return Ok(found),
+                Err(first_err) => {
+                    if let Ok(backup) = register_warp_profile().await {
+                        let backup = seed_endpoint(backup, preferred_ep.as_deref());
+                        if let Ok(found) = try_profile_endpoints(
+                            &exe, &conf_f, &log_f, &state_f, port, &backup, None,
+                        )
+                        .await
+                        {
+                            return Ok(found);
+                        }
+                    }
+                    if let Some(prev) = prev_profile
+                        && try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &prev, Some(3))
+                            .await
+                            .is_ok()
+                    {
+                        if let Ok(mut g) = st().lock() {
+                            g.warp_tunnel = true;
+                        }
+                        // Still a failed rotation (same exit), but WARP itself works: say so.
+                        return Err(format!(
+                            "Could not get a new WARP address ({first_err}). The previous WARP connection is still on."
+                        ));
+                    }
+                    return Err(first_err);
+                }
+            }
+        }
+
+        warp_direct_stop().await;
+        let used_cached = prev_profile.is_some();
+        let profile = match prev_profile {
+            Some(p) => p,
+            None => seed_endpoint(register_warp_profile().await?, preferred_ep.as_deref()),
+        };
+        return match try_profile_endpoints(
+            &exe, &conf_f, &log_f, &state_f, port, &profile, Some(5),
+        )
+        .await
+        {
+            Ok(found) => Ok(found),
+            Err(first_err) => {
+                if let Ok(fresh) = register_warp_profile().await {
+                    let fresh = seed_endpoint(fresh, preferred_ep.as_deref());
+                    if let Ok(found) =
+                        try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &fresh, None)
+                            .await
+                    {
+                        return Ok(found);
+                    }
+                }
+                if used_cached
+                    && let Ok(found) = try_profile_endpoints(
+                        &exe, &conf_f, &log_f, &state_f, port, &profile, None,
+                    )
+                    .await
                 {
                     return Ok(found);
                 }
+                Err(first_err)
             }
-            Err(first_err)
-        }
-        Err(e) => Err(e),
+        };
     }
+
+    warp_direct_stop().await;
+    if force_new {
+        let _ = std::fs::remove_file(&state_f);
+    }
+    let profile = match read_cached_profile(&state_f) {
+        Some(p) => p,
+        None => {
+            let p = register_warp_profile().await?;
+            write_state_profile(&state_f, &p);
+            p
+        }
+    };
+    try_profile_endpoints(&exe, &conf_f, &log_f, &state_f, port, &profile, None).await
 }
 
 /// Starts wireproxy with `conf_f` and waits until its HTTP port carries a request.
@@ -521,7 +621,8 @@ async fn spawn_warp_tunnel(
 
         let started = Instant::now();
         let stable = warp_stable();
-        let deadline = started + Duration::from_secs(if stable { 15 } else { 25 });
+        let handshake_deadline = started + Duration::from_millis(5_500);
+        let deadline = started + Duration::from_secs(if stable { 10 } else { 25 });
         while Instant::now() < deadline {
             let alive = st()
                 .lock()
@@ -546,10 +647,27 @@ async fn spawn_warp_tunnel(
                 }
                 return Err(Some(format!("The WARP tunnel stopped as soon as it started: {said}")));
             }
+            let log = read_warp_log();
             // wireproxy logs "Handshake did not complete after 5 seconds" on the first miss;
             // bail quickly so blocked UDP ports fail over without wasting the full deadline.
-            if started.elapsed() > Duration::from_secs(if stable { 5 } else { 8 }) && handshake_unanswered(&read_warp_log()) {
+            if started.elapsed() > Duration::from_secs(if stable { 5 } else { 8 })
+                && handshake_unanswered(&log)
+            {
                 return Err(None);
+            }
+            if stable {
+                // Wait for the handshake response before sending ready_probe so early CONNECT
+                // requests do not jam wireproxy's DNS resolver into 5s i/o timeouts.
+                if !log.contains("Received handshake response") {
+                    if Instant::now() >= handshake_deadline {
+                        return Err(None);
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+                if started.elapsed() > Duration::from_secs(7) && log.contains("i/o timeout") {
+                    return Err(None);
+                }
             }
             let left = deadline
                 .saturating_duration_since(Instant::now())
@@ -563,6 +681,9 @@ async fn spawn_warp_tunnel(
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         if !read_warp_log().contains("Received handshake response") {
+            return Err(None);
+        }
+        if stable {
             return Err(None);
         }
         return Err(Some(format!(
@@ -617,7 +738,7 @@ async fn should_warp_direct() -> bool {
 
 /// Starts the bundled tunnel and waits for its first answer.
 async fn connect_builtin(force_new: bool) -> (Value, Option<String>) {
-    if force_new {
+    if force_new && !warp_stable() {
         drop_gate_tunnels();
     }
     let found = match warp_direct_start(WARP_DIRECT_PORT, force_new).await {
@@ -929,6 +1050,12 @@ mod tests {
         assert!(list.iter().any(|e| e.starts_with("162.159.192.1:")));
         assert!(list.iter().any(|e| e.starts_with("162.159.195.1:")));
         assert!(list.iter().any(|e| e.starts_with("188.114.96.1:")));
+
+        let fresh = endpoint_candidates("engage.cloudflareclient.com:2408", true);
+        assert!(!fresh.iter().any(|e| e == "engage.cloudflareclient.com:2408"));
+        assert_eq!(fresh.first().map(String::as_str), Some(WARP_ENDPOINTS[0]));
+        assert_eq!(fresh.get(1).map(String::as_str), Some("162.159.195.1:2408"));
+        assert_eq!(fresh.get(2).map(String::as_str), Some("162.159.192.1:4198"));
     }
 
     #[test]
@@ -937,5 +1064,11 @@ mod tests {
         assert!(!conf.contains("MTU"));
         assert!(!conf.contains("PersistentKeepalive"));
         assert_eq!(endpoint_candidates("", false).len(), 4);
+        assert_eq!(
+            endpoint_candidates("engage.cloudflareclient.com:2408", false)
+                .first()
+                .map(String::as_str),
+            Some("engage.cloudflareclient.com:2408")
+        );
     }
 }

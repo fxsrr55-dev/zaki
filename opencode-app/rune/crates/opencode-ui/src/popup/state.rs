@@ -8,7 +8,7 @@ use crate::palette::Pal;
 use crate::popover;
 
 use super::menu::{Entry, Look, Menu, key_at, row_key};
-use super::{PopupHost, SURFACE, Search, Shown, SubOpen, focus, native};
+use super::{LiveRows, PopupHost, SURFACE, Search, Shown, SubOpen, focus, native};
 
 /// Moves focus onto the lit row of the menu `level` deep, as Kobalte's items take focus; a
 /// searchable menu keeps it in its field.
@@ -91,7 +91,19 @@ pub fn open_drawn<S: PopupHost + 'static>(
     tx: &mut Tx,
     pick: impl FnOnce(&mut S, Option<&str>, &mut Tx) + 'static,
 ) {
-    open_drawn_inner(s, menu, None, anchor.into(), tx, pick);
+    open_drawn_inner(s, menu, None, None, anchor.into(), tx, pick);
+}
+
+/// [`open_drawn`], rebuilding its rows from `s` on every frame so counters stay live while open.
+pub fn open_live<S: PopupHost + 'static>(
+    s: &mut S,
+    rows: impl Fn(&S) -> Menu + 'static,
+    anchor: impl Into<PopupAnchor>,
+    tx: &mut Tx,
+    pick: impl FnOnce(&mut S, Option<&str>, &mut Tx) + 'static,
+) {
+    let initial = rows(s);
+    open_drawn_inner(s, initial, None, Some(Rc::new(rows)), anchor.into(), tx, pick);
 }
 
 /// Opens a drawn menu with a live search field focused above its rows: `rows` rebuilds the menu
@@ -106,7 +118,7 @@ pub fn open_searchable<S: PopupHost + 'static>(
 ) {
     let initial = rows(s, "");
     let search = Search { placeholder: placeholder.into(), rows: Rc::new(rows), field: None };
-    open_drawn_inner(s, initial, Some(search), anchor.into(), tx, pick);
+    open_drawn_inner(s, initial, Some(search), None, anchor.into(), tx, pick);
 }
 
 /// A drawn menu under a field that edits a value as it's typed rather than filtering its rows,
@@ -132,7 +144,7 @@ pub fn open_with_field<S: PopupHost + 'static>(
     let initial = rows(s);
     let field = super::Field { lead: Rc::new(lead), changed: Rc::new(changed), radio: Rc::new(radio) };
     let search = Search { placeholder: label.into(), rows: Rc::new(move |s: &S, _: &str| rows(s)), field: Some(field) };
-    open_drawn_inner(s, initial, Some(search), anchor.into(), tx, pick);
+    open_drawn_inner(s, initial, Some(search), None, anchor.into(), tx, pick);
     s.popup_mut().query = TextEdit::new(value);
 }
 
@@ -140,6 +152,7 @@ fn open_drawn_inner<S: PopupHost + 'static>(
     s: &mut S,
     menu: Menu,
     search: Option<Search<S>>,
+    live: Option<LiveRows<S>>,
     anchor: PopupAnchor,
     tx: &mut Tx,
     pick: impl FnOnce(&mut S, Option<&str>, &mut Tx) + 'static,
@@ -181,7 +194,7 @@ fn open_drawn_inner<S: PopupHost + 'static>(
         s.on_focus_taken();
         tx.focus(key, ring);
     }
-    s.popup_mut().shown = Some(Shown { menu, anchor, active, subs: Vec::new(), opened, search, highlight: None, pick: Box::new(pick) });
+    s.popup_mut().shown = Some(Shown { menu, anchor, active, subs: Vec::new(), opened, search, live, highlight: None, pick: Box::new(pick) });
     s.popup().submenu.set(super::submenu::State::Steady);
     refresh(s);
     popover::motion::opening(s.knobs(), tx);
@@ -210,17 +223,52 @@ pub fn dismiss<S: PopupHost + 'static>(s: &mut S, tx: &mut Tx) {
 /// A searchable menu's rows for what's typed now; when they changed, the first one it lists
 /// lights (`list-machine.ts`: each result set opens on its first row).
 pub(super) fn refresh<S: PopupHost + 'static>(s: &mut S) {
-    let Some(search) = s.popup().shown.as_ref().and_then(|m| m.search.clone()) else { return };
-    let query = s.popup().query.text.clone();
-    let menu = (search.rows)(s, &query);
+    let menu = if let Some(search) = s.popup().shown.as_ref().and_then(|m| m.search.clone()) {
+        let query = s.popup().query.text.clone();
+        (search.rows)(s, &query)
+    } else if let Some(live) = s.popup().shown.as_ref().and_then(|m| m.live.clone()) {
+        live(s)
+    } else {
+        return;
+    };
     if s.popup().shown.is_none() {
         return;
     }
     let Some(shown) = s.popup_mut().shown.as_mut() else { return };
-    let changed = shown.menu.entries != menu.entries;
+    let live = shown.search.is_none();
+    shown.active = relit(&shown.menu, shown.active, &menu, live);
     shown.menu = menu;
-    if changed {
-        shown.active = shown.menu.offered().first().copied();
+}
+
+/// The row to light once the rows were rebuilt. A search lights its first result when its rows
+/// changed; a live menu only updates counters, so the lit row stays while it is still offered.
+pub(super) fn relit(old: &Menu, active: Option<usize>, menu: &Menu, live: bool) -> Option<usize> {
+    let offered = menu.offered();
+    if live {
+        return active.filter(|a| offered.contains(a)).or_else(|| offered.first().copied());
+    }
+    if menu.entries == old.entries { active } else { offered.first().copied() }
+}
+
+#[cfg(test)]
+mod relit_tests {
+    use super::super::menu::{Item, Menu};
+    use super::relit;
+
+    fn rows(a: &str, b: &str) -> Menu {
+        Menu::new("t").item(Item::new("a", a)).item(Item::new("b", b))
+    }
+
+    #[test]
+    fn a_live_menu_keeps_the_lit_row_when_its_counters_change() {
+        assert_eq!(relit(&rows("1", "2"), Some(1), &rows("3", "4"), true), Some(1));
+        assert_eq!(relit(&rows("1", "2"), None, &rows("3", "4"), true), Some(0));
+    }
+
+    #[test]
+    fn a_search_lights_its_first_row_when_the_rows_change() {
+        assert_eq!(relit(&rows("1", "2"), Some(1), &rows("3", "4"), false), Some(0));
+        assert_eq!(relit(&rows("1", "2"), Some(1), &rows("1", "2"), false), Some(1));
     }
 }
 

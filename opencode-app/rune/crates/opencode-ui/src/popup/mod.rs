@@ -30,7 +30,7 @@ mod view;
 pub use keys::key;
 pub use menu::{Indicator, Item, Menu};
 pub use rune::{Align, PopupAnchor, PopupItem, PopupMenu, Side};
-pub use state::{dismiss, open, open_drawn, open_searchable, open_with_field, poll, set_highlight};
+pub use state::{dismiss, open, open_drawn, open_live, open_searchable, open_with_field, poll, set_highlight};
 pub use trigger::{MenuButton, menu_button};
 pub use view::{surface, view};
 
@@ -141,6 +141,7 @@ pub trait PopupHost: Sized {
 
 pub(super) type Pick<S> = Box<dyn FnOnce(&mut S, Option<&str>, &mut Tx)>;
 pub(super) type SearchRows<S> = Rc<dyn Fn(&S, &str) -> Menu>;
+pub(super) type LiveRows<S> = Rc<dyn Fn(&S) -> Menu>;
 
 /// A search field over a drawn menu's rows, which `rows` rebuilds from what's typed.
 pub(super) struct Search<S> {
@@ -183,6 +184,8 @@ pub(super) struct Shown<S> {
     pub(super) opened: focus::Opened,
     /// Live search builder when opened with [`open_searchable`].
     pub(super) search: Option<Search<S>>,
+    /// Live menu builder when opened with [`open_live`], rebuilt on each draw while open.
+    pub(super) live: Option<LiveRows<S>>,
     /// Optional callback run when a root-level item becomes highlighted by pointer or keys.
     pub(super) highlight: Option<Rc<dyn Fn(&mut S, &str)>>,
     pub(super) pick: Pick<S>,

@@ -122,18 +122,21 @@ pub fn group<S: TimelineHost>(
     let files = steps.iter().any(|st| file_tool(st) || matches!(st, Step::Change { file, .. } if crate::tools::script::is_card(file)));
     let open_thought = (open || shutting) && has_open_thought(s, steps);
     if open || shutting {
-        trigger = trigger.fill(p.bg_base).sticky_top(crate::style::sticky_top());
-        trigger = if files || open_thought {
-            // A solid strip under the label, which a stuck file or thought header meets; the soft
-            // edge would wash over that header. Without files, stop at a nested thought trigger's
-            // top edge (`TRIGGER_INSET` higher than a bordered card) so its focus ring clears.
-            let pad_h = if files { HEADER_PAD } else { (HEADER_PAD - TRIGGER_INSET).max(0.0) };
-            trigger.child(el().key("pad").pin(Some(0.0), Some(28.0), Some(0.0), None).h(pad_h).fill(p.bg_base))
-        } else {
-            // Steps scroll under it and soften into its fill rather than meeting a hard edge, and
-            // shutting from there they slide away under it.
-            trigger.stuck_shadow(rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() })
-        };
+        trigger = trigger.sticky_top(crate::style::sticky_top());
+        if p.bg_base.a >= 0.99 {
+            trigger = trigger.fill(p.bg_base);
+            trigger = if files || open_thought {
+                // A solid strip under the label, which a stuck file or thought header meets; the soft
+                // edge would wash over that header. Without files, stop at a nested thought trigger's
+                // top edge (`TRIGGER_INSET` higher than a bordered card) so its focus ring clears.
+                let pad_h = if files { HEADER_PAD } else { (HEADER_PAD - TRIGGER_INSET).max(0.0) };
+                trigger.child(el().key("pad").pin(Some(0.0), Some(28.0), Some(0.0), None).h(pad_h).fill(p.bg_base))
+            } else {
+                // Steps scroll under it and soften into its fill rather than meeting a hard edge, and
+                // shutting from there they slide away under it.
+                trigger.stuck_shadow(rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() })
+            };
+        }
     }
     trigger = match named {
         Some(a) => trigger.child(activity_words(s, p, session, key, &a, live)),
@@ -200,7 +203,7 @@ pub fn group<S: TimelineHost>(
         }
         let at: std::rc::Rc<[Loc]> = at.into();
         let flatten = s.flatten_code_mode();
-        let version = (key, &*keys, flat, flatten);
+        let version = (key, &*keys, flat, flatten, p.generation);
         let (count, session, p, group_key) = (items.len(), session.to_owned(), *p, key.to_owned());
         let (row_keys, span) = (keys.clone(), turn);
         let list = col().key("rows").w_full().transition(rune::Transition::none()).growth(rune::GrowthSpec { spring: fold, edge })

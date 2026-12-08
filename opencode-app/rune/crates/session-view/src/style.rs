@@ -169,16 +169,20 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(s: &S, p: &Pal, key: &str, row_k
     } else {
         trigger.role("group")
     };
-    // Square opaque `bg_base` bar behind the rounded trigger so lines and the nested rail
-    // scrolling beneath never peek through corners, and a collapsing body (`disclosure::reveal`
-    // under Rune's `Hold`) wipes cleanly under it.
+    // Square opaque `bg_base` bar behind the rounded trigger in solid themes so lines and the
+    // nested rail scrolling beneath never peek through corners; translucent wallpaper themes skip
+    // the stacked fill so collapsed/open thoughts do not paint dark bars across the backdrop.
+    let opaque_base = p.bg_base.a >= 0.99;
     let mut head = row().key("head").w_full().child(trigger);
-    if has_details {
+    if has_details && opaque_base {
         head = head.fill(p.bg_base);
     }
     if (open || closing) && has_details {
-        let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
-        head = head.sticky_top(sticky).stuck_shadow(soft);
+        head = head.sticky_top(sticky);
+        if opaque_base {
+            let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
+            head = head.stuck_shadow(soft);
+        }
     }
     let mut c = col().w_full().child(head);
     if (open || closing) && has_details {

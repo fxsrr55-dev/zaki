@@ -58,6 +58,18 @@ pub fn faded_pal(p: &Pal, pct: u8, accent: Option<Color>) -> Pal {
     for s in f.raised.iter_mut().chain(f.floating.iter_mut()).chain(f.overlay.iter_mut()) {
         s.color = scale_alpha(s.color, pct);
     }
+    if pct < 100 || accent.is_some() {
+        let acc = accent.map_or(0u64, |c| {
+            ((u64::from(c.r.to_bits())) << 32)
+                ^ u64::from(c.g.to_bits()).rotate_left(13)
+                ^ u64::from(c.b.to_bits()).rotate_left(27)
+                ^ u64::from(c.a.to_bits()).rotate_left(41)
+        });
+        // Distinct generation for every (base generation, opacity, accent) so kit(p), region_with,
+        // and virtual-row caches invalidate when wallpaper fade or accent changes after boot.
+        f.generation = (1u64 << 63)
+            | ((u64::from(pct) << 55) ^ p.generation.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ acc);
+    }
     f
 }
 
@@ -182,6 +194,31 @@ fn bar_btn(p: &Pal, key: &str, label: &str, disabled: bool) -> El {
     }
 }
 
+fn token_usage_menu(stats: &infinite_core::watch::TokenStats) -> Menu {
+    let ip_title = if stats.ip.is_empty() {
+        "Current IP".to_string()
+    } else {
+        format!("IP ({})", stats.ip)
+    };
+    Menu::new("Token usage")
+        .min_width(248.0)
+        .item_end(12.0)
+        .align(rune::Align::End)
+        .item(Item::new("hdr-all", "Total (All-time)").medium().note(format_exact(stats.all_time.total)).detail())
+        .item(Item::new("all-in", "Input").note(format_exact(stats.all_time.input)).detail())
+        .item(Item::new("all-out", "Output").note(format_exact(stats.all_time.output)).detail())
+        .item(Item::new("all-reas", "Reasoning").note(format_exact(stats.all_time.reasoning)).detail())
+        .item(Item::new("all-cache", "Cache read").note(format_exact(stats.all_time.cache_read)).detail())
+        .separator()
+        .item(Item::new("hdr-ip", ip_title).medium().note(format_exact(stats.ip_tokens.total)).detail())
+        .item(Item::new("ip-in", "Input").note(format_exact(stats.ip_tokens.input)).detail())
+        .item(Item::new("ip-out", "Output").note(format_exact(stats.ip_tokens.output)).detail())
+        .item(Item::new("ip-reas", "Reasoning").note(format_exact(stats.ip_tokens.reasoning)).detail())
+        .item(Item::new("ip-cache", "Cache read").note(format_exact(stats.ip_tokens.cache_read)).detail())
+        .item(Item::new("ip-count", "Tracked IPs").note(format_exact(stats.ip_count)).detail())
+        .hug()
+}
+
 /// Persistent session header token readout (`Total ... · IP ...`) beside the context ring.
 pub fn header_tokens<H: InfiniteHost + PopupHost + 'static>(
     s: &H,
@@ -224,30 +261,13 @@ pub fn header_tokens<H: InfiniteHost + PopupHost + 'static>(
         .press(p.pressed)
         .menu_button("infinite-tokens", |s: &mut H, tx: &mut Tx| {
             crate::refresh_tokens_now(s);
-            let stats = s.infinite().token_stats.clone();
-            let ip_title = if stats.ip.is_empty() {
-                "Current IP".to_string()
-            } else {
-                format!("IP ({})", stats.ip)
-            };
-            let menu = Menu::new("Token usage")
-                .min_width(248.0)
-                .item_end(12.0)
-                .align(rune::Align::End)
-                .item(Item::new("hdr-all", "Total (All-time)").medium().note(format_exact(stats.all_time.total)).detail())
-                .item(Item::new("all-in", "Input").note(format_exact(stats.all_time.input)).detail())
-                .item(Item::new("all-out", "Output").note(format_exact(stats.all_time.output)).detail())
-                .item(Item::new("all-reas", "Reasoning").note(format_exact(stats.all_time.reasoning)).detail())
-                .item(Item::new("all-cache", "Cache read").note(format_exact(stats.all_time.cache_read)).detail())
-                .separator()
-                .item(Item::new("hdr-ip", ip_title).medium().note(format_exact(stats.ip_tokens.total)).detail())
-                .item(Item::new("ip-in", "Input").note(format_exact(stats.ip_tokens.input)).detail())
-                .item(Item::new("ip-out", "Output").note(format_exact(stats.ip_tokens.output)).detail())
-                .item(Item::new("ip-reas", "Reasoning").note(format_exact(stats.ip_tokens.reasoning)).detail())
-                .item(Item::new("ip-cache", "Cache read").note(format_exact(stats.ip_tokens.cache_read)).detail())
-                .item(Item::new("ip-count", "Tracked IPs").note(format_exact(stats.ip_count)).detail())
-                .hug();
-            popup::open_drawn(s, menu, "infinite-tokens", tx, |_, _, _| {});
+            popup::open_live(
+                s,
+                |s: &H| token_usage_menu(&s.infinite().token_stats),
+                "infinite-tokens",
+                tx,
+                |_, _, _| {},
+            );
         })
         .child(text(label).font(PILL_TEXT.features("\"tnum\"")).color(p.faint))
 }
@@ -440,7 +460,7 @@ pub fn bottom_bar<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         .gaps(6.0, 8.0)
         .flex_wrap()
         .center_y()
-        .fill(p.bg_deep)
+        .fill(if p.bg_deep.a < 0.99 { Color::TRANSPARENT } else { p.bg_deep })
         .child(modes_row)
         .child(adv_btn)
         .child(status_btn)
@@ -673,6 +693,42 @@ fn toggle_row<H: InfiniteHost + 'static>(
         .child(sw)
 }
 
+fn checkbox_row<H: InfiniteHost + 'static>(
+    p: &Pal,
+    key: &str,
+    label: &str,
+    checked: bool,
+    on_press: impl Fn(&mut H, &mut Tx) + 'static,
+) -> El {
+    const CHECK_ICON: rune::Icon = rune::Icon {
+        name: "infinite-check",
+        view: 12.0,
+        body: r#"<path d="M2.5 6.2L5 8.7L9.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    };
+    let checkbox_box = el()
+        .size(18.0, 18.0)
+        .radius(4.0)
+        .center()
+        .fill(if checked { p.bg_accent } else { Color::TRANSPARENT })
+        .border(1.0, if checked { p.bg_accent } else { p.border_muted })
+        .children(checked.then(|| icon(&CHECK_ICON, 12.0).color(p.text)));
+
+    row()
+        .key(key.to_owned())
+        .role("button")
+        .gap(8.0)
+        .center_y()
+        .focus_inset(p)
+        .hover(p.hover)
+        .press(p.pressed)
+        .px(6.0)
+        .py(4.0)
+        .radius(6.0)
+        .on_press_tx(on_press)
+        .child(checkbox_box)
+        .child(text(label.to_owned()).font(BODY).color(p.text))
+}
+
 fn status_dot_note(p: &Pal, ok: bool, msg: &str) -> El {
     row()
         .gap(8.0)
@@ -877,19 +933,75 @@ fn basic_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
                 .label("Attempts")
                 .width(Some(80.0))
                 .height(34.0)
+                .disabled(st.rotate_forever)
                 .on_edit(|s: &mut H| &mut s.infinite_mut().attempts_input)
                 .build(kit(p)),
         )
         .child(text("IPs to try per rotation").font(SMALL).color(p.muted))
         .child(
             button("Save", ButtonVariant::Ghost)
-                .disabled(busy)
+                .disabled(busy || st.rotate_forever)
                 .on_press_tx(|s: &mut H, tx: &mut Tx| {
                     tx.instant();
                     crate::save_text_options(s);
                 })
                 .build(kit(p)),
         );
+
+    let rotate_forever_btn = checkbox_row::<H>(
+        p,
+        "inf-cb-rotate-forever",
+        "Rotate until it works",
+        st.rotate_forever,
+        |s, tx| {
+            tx.instant();
+            crate::toggle_rotate_forever(s);
+        },
+    );
+
+    let stop_forever_btn = button("Stop", ButtonVariant::Ghost)
+        .on_press_tx(|s: &mut H, tx: &mut Tx| {
+            tx.instant();
+            crate::stop_rotate_forever_now(s);
+        })
+        .build(kit(p));
+
+    let mut rotate_forever_row = row()
+        .key("inf-rotate-forever-row")
+        .w_full()
+        .gap(12.0)
+        .wrap()
+        .center_y()
+        .child(rotate_forever_btn)
+        .child(stop_forever_btn);
+    if let Some(note) = &st.rotate_forever_note {
+        rotate_forever_row = rotate_forever_row.child(text(note.clone()).font(SMALL).color(p.muted).wrap());
+    }
+
+    let attempts_col = col()
+        .key("inf-attempts-col")
+        .w_full()
+        .gap(10.0)
+        .child(attempts_row)
+        .child(rotate_forever_row);
+
+    let mut goal_recovery_col = col()
+        .key("inf-goal-recovery-col")
+        .w_full()
+        .gap(8.0)
+        .child(checkbox_row::<H>(
+            p,
+            "inf-cb-auto-resume-goal",
+            "Auto-resume goal on free limit",
+            st.auto_resume_goal,
+            |s, tx| {
+                tx.instant();
+                crate::toggle_auto_resume_goal(s);
+            },
+        ));
+    if let Some(note) = &st.auto_resume_goal_note {
+        goal_recovery_col = goal_recovery_col.child(text(note.clone()).font(SMALL).color(p.muted).wrap());
+    }
 
 
     let mut reset_row = row().w_full().gap(12.0).wrap().center_y().child(
@@ -954,8 +1066,15 @@ fn basic_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
             p,
             "inf-card-attempts",
             "Auto-rotate attempts",
-            "How many new IPs Auto-rotate tries, each checked on a temporary session, before it stops and tells you. More attempts find a free IP more often but can take longer. 15 to 50, default 15.",
-            attempts_row,
+            "How many new IPs Auto-rotate tries, each checked on a temporary session, before it stops and tells you. More attempts find a free IP more often but can take longer. 15 to 50, default 15 — or check Rotate until it works.",
+            attempts_col,
+        ))
+        .child(card_box(
+            p,
+            "inf-card-goal-recovery",
+            "Goal recovery",
+            "Off by default. Resumes a paused /goal after Auto-rotate finds a working IP only when it paused from \"Free usage limit reached\". Manual pauses, stops, and other errors stay paused.",
+            goal_recovery_col,
         ))
         .child(card_box(
             p,
@@ -1052,6 +1171,17 @@ fn advanced_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
                 ),
         );
     }
+    warp_col = warp_col.child(toggle_row::<H>(
+        p,
+        "inf-t-warp-stable",
+        "Reinforced WARP for restrictive networks",
+        "Fixes WARP dropping on some Wi-Fi networks: more Cloudflare endpoints, safe MTU, and key recovery. Off keeps the previous behavior.",
+        st.warp_stable,
+        |s, tx| {
+            tx.instant();
+            crate::toggle_warp_stable(s);
+        },
+    ));
     if let Some(note) = &st.warp_note {
         warp_col = warp_col.child(text(note.clone()).font(SMALL).color(p.muted).wrap());
     }

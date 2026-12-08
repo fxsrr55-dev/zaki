@@ -410,7 +410,10 @@ fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item,
     // rounded corners.
     // Only attach `sticky_top` when the item has content below the header; a closed row has
     // height equal to `header` so it can never stick, and omitting `sticky` keeps it `PaintKeep`-clean.
-    let mut header = row().key("head").w_full().fill(p.bg_base);
+    let mut header = row().key("head").w_full();
+    if p.bg_base.a >= 0.99 {
+        header = header.fill(p.bg_base);
+    }
     if open || errors.is_some() {
         header = header.sticky_top(cx.sticky);
     }

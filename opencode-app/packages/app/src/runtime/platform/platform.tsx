@@ -185,8 +185,8 @@ type PlatformBase = {
     providersStatus(): Promise<{ deepai: boolean; deepaiKey: boolean; omniroute: boolean; omnirouteKey: boolean; omnirouteUrl: string }>
     providersSave(input: { deepaiKey: string; omnirouteUrl: string; omnirouteKey: string }): Promise<{ ok: boolean; message: string; ip?: string }>
     providersDeepAILogin(): Promise<{ ok: boolean; message: string; ip?: string }>
-    getOptions(): Promise<{ auto: boolean; country: string; custom: string; fast: boolean; attempts: number; rotateUrl: string; vpnLocations: string; socks: string; warpEngine: string; warpStable?: boolean; burned: number; autoRoute?: boolean }>
-    setOptions(options: { auto: boolean; country: string; custom: string; fast: boolean; attempts: number; rotateUrl: string; vpnLocations: string; socks: string; warpEngine: string; warpStable?: boolean; burned: number }): Promise<{ auto: boolean; country: string; custom: string; fast: boolean; attempts: number; rotateUrl: string; vpnLocations: string; socks: string; warpEngine: string; warpStable?: boolean; burned: number }>
+    getOptions(): Promise<{ auto: boolean; country: string; custom: string; fast: boolean; attempts: number; rotateUrl: string; vpnLocations: string; socks: string; warpEngine: string; warpStable?: boolean; rotateForever?: boolean; autoResumeGoal?: boolean; burned: number; autoRoute?: boolean }>
+    setOptions(options: { auto: boolean; country: string; custom: string; fast: boolean; attempts: number; rotateUrl: string; vpnLocations: string; socks: string; warpEngine: string; warpStable?: boolean; rotateForever?: boolean; autoResumeGoal?: boolean; burned: number }): Promise<{ auto: boolean; country: string; custom: string; fast: boolean; attempts: number; rotateUrl: string; vpnLocations: string; socks: string; warpEngine: string; warpStable?: boolean; rotateForever?: boolean; autoResumeGoal?: boolean; burned: number }>
     checkIp(): Promise<{ ok: boolean; message: string; ip?: string }>
     autoRotate(sessionID: string): Promise<void>
     fetchList(url: string): Promise<{ ok: boolean; text: string }>

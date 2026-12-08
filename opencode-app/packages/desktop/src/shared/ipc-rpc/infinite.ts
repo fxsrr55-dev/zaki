@@ -59,6 +59,9 @@ const Options = Schema.Struct({
   vpnLocations: Schema.String,
   socks: Schema.String,
   warpEngine: Schema.String,
+  warpStable: Schema.optionalKey(Schema.Boolean),
+  rotateForever: Schema.optionalKey(Schema.Boolean),
+  autoResumeGoal: Schema.optionalKey(Schema.Boolean),
   burned: Schema.Number,
   autoRoute: Schema.optionalKey(Schema.Boolean),
 })
