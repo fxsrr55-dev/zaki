@@ -119,7 +119,7 @@ fn strip(s: &App, p: &Pal, key: &str, orientation: TabOrientation, viewport: Opt
         })
         .active(current.as_deref())
         .viewport_width(viewport)
-        .fill(p.bg_deep)
+        .fill(if p.bg_deep.a < 0.99 { Color::TRANSPARENT } else { p.bg_deep })
         .close_icon(&ic::XMARK_SMALL)
         // Close tab is a Tab stop after its tab, as Desktop's button is.
         .close_tab_stop(true)

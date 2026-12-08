@@ -58,6 +58,18 @@ pub fn faded_pal(p: &Pal, pct: u8, accent: Option<Color>) -> Pal {
     for s in f.raised.iter_mut().chain(f.floating.iter_mut()).chain(f.overlay.iter_mut()) {
         s.color = scale_alpha(s.color, pct);
     }
+    if pct < 100 || accent.is_some() {
+        let acc = accent.map_or(0u64, |c| {
+            ((u64::from(c.r.to_bits())) << 32)
+                ^ u64::from(c.g.to_bits()).rotate_left(13)
+                ^ u64::from(c.b.to_bits()).rotate_left(27)
+                ^ u64::from(c.a.to_bits()).rotate_left(41)
+        });
+        // Distinct generation for every (base generation, opacity, accent) so kit(p), region_with,
+        // and virtual-row caches invalidate when wallpaper fade or accent changes after boot.
+        f.generation = (1u64 << 63)
+            | ((u64::from(pct) << 55) ^ p.generation.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ acc);
+    }
     f
 }
 
@@ -448,7 +460,7 @@ pub fn bottom_bar<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         .gaps(6.0, 8.0)
         .flex_wrap()
         .center_y()
-        .fill(p.bg_deep)
+        .fill(if p.bg_deep.a < 0.99 { Color::TRANSPARENT } else { p.bg_deep })
         .child(modes_row)
         .child(adv_btn)
         .child(status_btn)

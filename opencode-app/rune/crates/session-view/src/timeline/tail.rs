@@ -309,8 +309,11 @@ pub(super) fn turn_tail<S: TimelineHost>(s: &S, p: &Pal, t: &Transcript, row_key
         .hover_motion(INSTANT, INSTANT)
         .child(status_el);
     if thought_body.is_some() {
-        let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
-        lane = lane.fill(p.bg_base).sticky_top(crate::style::sticky_top()).stuck_shadow(soft);
+        lane = lane.sticky_top(crate::style::sticky_top());
+        if p.bg_base.a >= 0.99 {
+            let soft = rune::Shadow { y: 10.0, blur: 20.0, color: p.bg_base, ..Default::default() };
+            lane = lane.fill(p.bg_base).stuck_shadow(soft);
+        }
     }
     let poll_clock = s.working_state().poll_clock();
     let faded_interrupted = |tail: El, on: bool| match fades {
