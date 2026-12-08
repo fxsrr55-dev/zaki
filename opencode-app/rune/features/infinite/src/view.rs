@@ -182,6 +182,31 @@ fn bar_btn(p: &Pal, key: &str, label: &str, disabled: bool) -> El {
     }
 }
 
+fn token_usage_menu(stats: &infinite_core::watch::TokenStats) -> Menu {
+    let ip_title = if stats.ip.is_empty() {
+        "Current IP".to_string()
+    } else {
+        format!("IP ({})", stats.ip)
+    };
+    Menu::new("Token usage")
+        .min_width(248.0)
+        .item_end(12.0)
+        .align(rune::Align::End)
+        .item(Item::new("hdr-all", "Total (All-time)").medium().note(format_exact(stats.all_time.total)).detail())
+        .item(Item::new("all-in", "Input").note(format_exact(stats.all_time.input)).detail())
+        .item(Item::new("all-out", "Output").note(format_exact(stats.all_time.output)).detail())
+        .item(Item::new("all-reas", "Reasoning").note(format_exact(stats.all_time.reasoning)).detail())
+        .item(Item::new("all-cache", "Cache read").note(format_exact(stats.all_time.cache_read)).detail())
+        .separator()
+        .item(Item::new("hdr-ip", ip_title).medium().note(format_exact(stats.ip_tokens.total)).detail())
+        .item(Item::new("ip-in", "Input").note(format_exact(stats.ip_tokens.input)).detail())
+        .item(Item::new("ip-out", "Output").note(format_exact(stats.ip_tokens.output)).detail())
+        .item(Item::new("ip-reas", "Reasoning").note(format_exact(stats.ip_tokens.reasoning)).detail())
+        .item(Item::new("ip-cache", "Cache read").note(format_exact(stats.ip_tokens.cache_read)).detail())
+        .item(Item::new("ip-count", "Tracked IPs").note(format_exact(stats.ip_count)).detail())
+        .hug()
+}
+
 /// Persistent session header token readout (`Total ... · IP ...`) beside the context ring.
 pub fn header_tokens<H: InfiniteHost + PopupHost + 'static>(
     s: &H,
@@ -224,30 +249,13 @@ pub fn header_tokens<H: InfiniteHost + PopupHost + 'static>(
         .press(p.pressed)
         .menu_button("infinite-tokens", |s: &mut H, tx: &mut Tx| {
             crate::refresh_tokens_now(s);
-            let stats = s.infinite().token_stats.clone();
-            let ip_title = if stats.ip.is_empty() {
-                "Current IP".to_string()
-            } else {
-                format!("IP ({})", stats.ip)
-            };
-            let menu = Menu::new("Token usage")
-                .min_width(248.0)
-                .item_end(12.0)
-                .align(rune::Align::End)
-                .item(Item::new("hdr-all", "Total (All-time)").medium().note(format_exact(stats.all_time.total)).detail())
-                .item(Item::new("all-in", "Input").note(format_exact(stats.all_time.input)).detail())
-                .item(Item::new("all-out", "Output").note(format_exact(stats.all_time.output)).detail())
-                .item(Item::new("all-reas", "Reasoning").note(format_exact(stats.all_time.reasoning)).detail())
-                .item(Item::new("all-cache", "Cache read").note(format_exact(stats.all_time.cache_read)).detail())
-                .separator()
-                .item(Item::new("hdr-ip", ip_title).medium().note(format_exact(stats.ip_tokens.total)).detail())
-                .item(Item::new("ip-in", "Input").note(format_exact(stats.ip_tokens.input)).detail())
-                .item(Item::new("ip-out", "Output").note(format_exact(stats.ip_tokens.output)).detail())
-                .item(Item::new("ip-reas", "Reasoning").note(format_exact(stats.ip_tokens.reasoning)).detail())
-                .item(Item::new("ip-cache", "Cache read").note(format_exact(stats.ip_tokens.cache_read)).detail())
-                .item(Item::new("ip-count", "Tracked IPs").note(format_exact(stats.ip_count)).detail())
-                .hug();
-            popup::open_drawn(s, menu, "infinite-tokens", tx, |_, _, _| {});
+            popup::open_live(
+                s,
+                |s: &H| token_usage_menu(&s.infinite().token_stats),
+                "infinite-tokens",
+                tx,
+                |_, _, _| {},
+            );
         })
         .child(text(label).font(PILL_TEXT.features("\"tnum\"")).color(p.faint))
 }

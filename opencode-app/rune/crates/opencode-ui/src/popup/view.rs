@@ -79,14 +79,20 @@ pub fn view<S: PopupHost + 'static>(s: &S, p: &Pal) -> Vec<El> {
         }
         return wrap_modal::<S>(over_modal, layer);
     }
-    // A searchable menu lists what matches the field as it is now.
-    let fresh = shown.search.as_ref().map(|search| {
+    // A searchable or live menu rebuilds its rows for the current state on every frame.
+    let fresh = if let Some(search) = shown.search.as_ref() {
         let query = &s.popup().query.text;
         let menu = (search.rows)(s, query);
         // Rows that changed since the menu last lit one light their first (`refresh`).
         let active = if menu.entries == shown.menu.entries { shown.active } else { menu.offered().first().copied() };
-        (menu, active)
-    });
+        Some((menu, active))
+    } else if let Some(live) = shown.live.as_ref() {
+        let menu = live(s);
+        let active = if menu.entries == shown.menu.entries { shown.active } else { menu.offered().first().copied() };
+        Some((menu, active))
+    } else {
+        None
+    };
     let (listed, active) = match &fresh {
         Some((menu, active)) => (menu, *active),
         None => (&shown.menu, shown.active),
