@@ -255,14 +255,37 @@ export function applyBackground() {
   const solid = getComputedStyle(root)
   paintSettings(PAINTED.map((name) => [name, solid.getPropertyValue(name).trim()]))
   paintWallpaper(look)
-  if (!look.image) return
   // Two translucent layers (window and panel) stack over the picture, so each one gets the alpha that adds up to the setting.
   const alpha = Math.round((1 - Math.sqrt(1 - look.opacity / 100)) * 100)
+  paintStickyFills(Boolean(look.image) && alpha < 100)
+  if (!look.image) return
   surfaceAlpha = alpha
   for (const name of PAINTED) {
     const value = solid.getPropertyValue(name).trim()
     if (value) root.style.setProperty(name, `color-mix(in srgb, ${value} ${alpha}%, transparent)`)
   }
+}
+
+// Sticky timeline headers paint bg-base over a panel that is already bg-base. Over a picture both are translucent, so
+// they stack into dark bars across it; there the headers go clear, as in Rune, and content shows under a stuck header.
+export const STICKY_FILLS = [
+  '[data-slot="session-turn-diffs-header"]',
+  '[data-component="collapsed-tool-group"] > [data-component="collapsible"].tool-collapsible > [data-slot="collapsible-trigger"][aria-expanded="true"]',
+  ':is([data-component="edit-tool"], [data-component="write-tool"], [data-component="apply-patch-tool"]) > [data-component="collapsible"] > [data-slot="collapsible-trigger"]:is([aria-expanded="true"], [data-locked])',
+  '[data-component="accordion"][data-scope="apply-patch"] [data-slot="accordion-header"]',
+  '[data-slot="session-review-change-summary"]',
+]
+
+export function paintStickyFills(clear: boolean) {
+  const existing = document.getElementById("infinite-sticky-look")
+  if (!clear) {
+    existing?.remove()
+    return
+  }
+  if (existing) return
+  const style = Object.assign(document.createElement("style"), { id: "infinite-sticky-look" })
+  style.textContent = `${STICKY_FILLS.join(", ")} { background-color: transparent !important; } .session-header-fade { background: none !important; }`
+  document.head.appendChild(style)
 }
 
 function paintSettings(fills: string[][]) {
