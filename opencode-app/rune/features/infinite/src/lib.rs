@@ -484,7 +484,21 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
             }
             // Started before a Stop: the view already moved on, but the route it left is real.
             // Started before a None that cut in: None put that route down, so None stays on screen.
-            worker::WorkerMsg::ModeResult { generation, .. } if worker::cut_since(generation) => {}
+            worker::WorkerMsg::ModeResult { generation, .. } if worker::cut_since(generation) => {
+                // The action announced `rotating: true` before it noticed the cut (the step emits
+                // its progress, then reads the mode and breaks), and this discarded result is the
+                // only thing that would have closed it. Left set, `bg_rotating` sticks for the rest
+                // of the session: the IP poll stops and the limit trigger refuses to rotate, which
+                // is the opposite of what the Stop or None was asking for. A rotation that is
+                // really live keeps it, because its own result will arrive.
+                if !infinite_core::engine::is_rotating() && !infinite_core::engine::is_recovering() {
+                    st.bg_rotating = false;
+                    st.recovering = false;
+                    st.recovering_session = None;
+                    st.rotation_attempt = 0;
+                    st.rotation_budget = 0;
+                }
+            }
             worker::WorkerMsg::ModeResult { generation, selected, mode, ip, .. }
                 if generation != worker::action_gen() =>
             {
