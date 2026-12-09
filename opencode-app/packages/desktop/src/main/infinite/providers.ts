@@ -100,8 +100,15 @@ function parseConfig(file: string, text: string): { ok: true; config: Config } |
 
 async function restrict(file: string) {
   if (process.platform === "win32") {
-    await new Promise<void>((resolve) =>
-      execFile("icacls", [file, "/inheritance:r", "/grant:r", `${os.userInfo().username}:F`], { timeout: 5_000, windowsHide: true }, () => resolve()),
+    // A discarded error left the key file with inherited permissions while the save reported
+    // success. Reject instead, so the caller can say the keys are not restricted.
+    await new Promise<void>((resolve, reject) =>
+      execFile(
+        "icacls",
+        [file, "/inheritance:r", "/grant:r", `${os.userInfo().username}:F`],
+        { timeout: 5_000, windowsHide: true },
+        (error, _stdout, stderr) => (error ? reject(new Error(stderr.trim() || error.message)) : resolve()),
+      ),
     )
     return
   }
@@ -194,14 +201,25 @@ export async function saveProviders(input: Setup, options: { refreshOmni?: boole
   if (existing.exists) {
     const backup = `${file}.bak-infinite-providers-${new Date().toISOString().replace(/[:.]/g, "-")}`
     await copyFile(file, backup)
-    await restrict(backup)
+    await restrict(backup).catch((error: unknown) => {
+      console.warn("[infinite] backup permissions could not be restricted:", error)
+    })
     const dir = path.dirname(file)
     const prefix = `${path.basename(file)}.bak-infinite-providers-`
     const old = (await readdir(dir).catch(() => [] as string[])).filter((e) => e.startsWith(prefix)).sort()
     for (const stale of old.slice(0, Math.max(0, old.length - 3))) await unlink(path.join(dir, stale)).catch(() => {})
   }
   await writeFile(file, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
-  await restrict(file)
+  try {
+    await restrict(file)
+  } catch (error) {
+    // The keys are written, so this cannot pretend nothing happened: say the save landed and that
+    // the file is still readable by other accounts on the machine.
+    return {
+      ok: false,
+      message: `Providers saved in ${file}, but its permissions could not be restricted (${error instanceof Error ? error.message : String(error)}). The API keys are readable by other accounts on this machine.`,
+    }
+  }
   return {
     ok: true,
     message: `Providers saved in ${file}. DeepAI: ${providers.deepai ? "listed" : "missing"}; OmniRoute: ${providers.omniroute ? "listed" : "missing"}.${modelNote}`,
