@@ -2198,7 +2198,13 @@ pub fn limit_session(block: String) -> Result<Value, String> {
         return Ok(js::undefined());
     };
     let t = ev["type"].as_str().unwrap_or("");
-    if t != "session.step.failed" && t != "session.error" {
+    // `session.step.failed` is the failure of a step that was already streaming, and
+    // `session.execution.failed` is the failure of the whole drain. A failure that happens before any
+    // step exists — a compaction that cannot run, the model refused before the first token — only
+    // ever produces the second one, and the two carry the same shape (`sessionID` plus `error.type`).
+    // Without it, a chat that hit the free limit while compacting looked exactly like a chat with no
+    // limit at all: Auto never rotated for it, while a fresh chat (limit inside a step) rotated fine.
+    if t != "session.step.failed" && t != "session.execution.failed" && t != "session.error" {
         return Ok(js::undefined());
     }
     let body = if ev.get("data").is_some_and(|v| !v.is_null()) {
@@ -2493,6 +2499,21 @@ mod tests {
         assert!(!cut_after(cut));
         // A click after the None is not undone by it.
         assert!(!cut_after(next_switch_ticket()));
+    }
+
+    #[test]
+    fn a_limit_that_fails_the_drain_is_still_a_limit() {
+        // A failure that happens before a step exists (a compaction that cannot run) only produces
+        // session.execution.failed. Auto-rotate has to see it too, or that chat never rotates while
+        // a fresh one, whose limit lands inside a step, rotates fine.
+        let drain = r#"data: {"type":"session.execution.failed","data":{"sessionID":"ses_drain_limit","error":{"type":"provider.free-limit","message":"Free usage limit reached."}}}"#;
+        assert_eq!(limit_session(drain.into()).unwrap(), "ses_drain_limit");
+        // The same event carrying any other error is not a reason to rotate.
+        let other = r#"data: {"type":"session.execution.failed","data":{"sessionID":"ses_drain_limit","error":{"type":"provider.transport","message":"x"}}}"#;
+        assert_eq!(
+            limit_session(other.into()).unwrap(),
+            crate::js_shim::undefined()
+        );
     }
 
     #[test]
