@@ -362,32 +362,48 @@ export function startWatch(rotateNow: (sessionID: string) => void, swapNow: () =
     }
   }, 15_000)
   void (async () => {
+    // Its own backoff: the poll above owns `fails`, and the two loops are not measuring the same
+    // thing. A stale sidecar password (401 after SidecarCredentials.onChange), a DNS failure and a
+    // server that closes the stream all used to land in the same silent one-second retry, forever,
+    // with nothing written down — the panel just stopped updating.
+    let streamFails = 0
+    let lastReason = ""
     for (;;) {
       try {
         const sidecar = SidecarCredentials.get()
         const url = sidecar && `${sidecar.url}/api/event`
         const auth = url && SidecarCredentials.authorization(sidecar, url)
-        if (url) {
+        if (!url) {
+          streamFails = 0
+        } else {
           const res = await fetch(url, { headers: auth ? { Authorization: auth } : {} })
-          if (res.body) {
-            tokenTracker.reconcile()
-            const decoder = new TextDecoder()
-            let buffer = ""
-            for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-              buffer += decoder.decode(chunk, { stream: true })
-              const blocks = buffer.split("\n\n")
-              buffer = blocks.pop() ?? ""
-              for (const block of blocks) {
-                if (limitRetry(block)) swap()
-                const session = limitSession(block)
-                if (session !== undefined) trigger("limit reached", session, true)
-                void tokenTracker.handleSseBlock(block)
-              }
+          if (!res.ok || !res.body) throw new Error(`${res.status} ${res.statusText}`.trim())
+          streamFails = 0
+          lastReason = ""
+          tokenTracker.reconcile()
+          const decoder = new TextDecoder()
+          let buffer = ""
+          for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+            buffer += decoder.decode(chunk, { stream: true })
+            const blocks = buffer.split("\n\n")
+            buffer = blocks.pop() ?? ""
+            for (const block of blocks) {
+              if (limitRetry(block)) swap()
+              const session = limitSession(block)
+              if (session !== undefined) trigger("limit reached", session, true)
+              void tokenTracker.handleSseBlock(block)
             }
           }
         }
-      } catch {}
-      await new Promise((r) => setTimeout(r, 1000))
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        // Once per distinct reason, so a permanent failure does not fill the log at 1 Hz.
+        if (reason !== lastReason) console.error("[infinite] the event stream stopped:", reason)
+        lastReason = reason
+        streamFails = Math.min(streamFails + 1, 5)
+      }
+      const wait = streamFails === 0 ? 1_000 : Math.min(1_000 * 2 ** streamFails, 30_000)
+      await new Promise((r) => setTimeout(r, wait))
     }
   })()
   return trigger
