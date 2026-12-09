@@ -222,6 +222,9 @@ pub struct InfiniteState {
     pub booted: bool,
     pub last_token_poll: f64,
     pub last_ip_poll: f64,
+    /// True while a polled `check_ip` is in flight. The gate below is a timestamp, and `check_ip`
+    /// spends up to 28 s in two curls, so a 20 s tick could start a second probe beside the first.
+    pub ip_checking: bool,
     pub pending_sidecar_restart: bool,
     pub agents_md_enabled: bool,
     pub agents_md_custom: bool,
@@ -309,6 +312,7 @@ impl Default for InfiniteState {
             booted: false,
             last_token_poll: 0.0,
             last_ip_poll: 0.0,
+            ip_checking: false,
             pending_sidecar_restart: false,
             agents_md_enabled: false,
             agents_md_custom: false,
@@ -563,6 +567,8 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 mode,
                 manual,
             } => {
+                // The probe is over, whatever it found: the gate above can start the next one now.
+                st.ip_checking = false;
                 // The poll reports on the connection, not on whatever action the person started
                 // while it ran: clearing `busy` here ended a mode switch with the check's status.
                 if manual {
@@ -747,10 +753,15 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
             };
             worker::spawn_refresh_tokens(tx, waker.clone());
         }
-        if !host.infinite().busy && !host.infinite().bg_rotating && now - host.infinite().last_ip_poll >= 20.0 {
+        if !host.infinite().busy
+            && !host.infinite().bg_rotating
+            && !host.infinite().ip_checking
+            && now - host.infinite().last_ip_poll >= 20.0
+        {
             let tx = {
                 let st = host.infinite_mut();
                 st.last_ip_poll = now;
+                st.ip_checking = true;
                 st.tx.clone()
             };
             // A poll, not an action: it must not clear `busy` for whatever the person started.
