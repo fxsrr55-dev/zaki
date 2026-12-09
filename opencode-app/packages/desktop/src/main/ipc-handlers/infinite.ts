@@ -198,6 +198,13 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
 
     // Failed hunts in a row. The chats stay waiting and are retried a little later, then reported for the user.
     let failedHunts = 0
+    // One retry at a time. Stop has to be able to drop it: a 60 s timer left running started a fresh
+    // rotation right after a person pressed Stop on the failing one.
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    const clearRetry = () => {
+      if (retryTimer) clearTimeout(retryTimer)
+      retryTimer = undefined
+    }
     const trigger = startWatch((sessionID) =>
       void runFork(
         limitFlow(sessionID).pipe(
@@ -209,16 +216,19 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
                 if (pending.size) trigger("chats waiting")
                 return
               }
-              if ((net as { stopped?: boolean }).stopped) {
+              // Nothing is waiting any more: the person stopped, or the previous round reported them.
+              if (!pending.size) {
                 failedHunts = 0
-                pending.clear()
                 return
               }
-              if (!pending.size) return
               if (failedHunts < 3) {
                 failedHunts++
                 autoStatus(`no working IP (${net.message}), retrying in 60 s (${failedHunts}/3)`)
-                setTimeout(() => trigger("retry after a failed IP"), 60_000)
+                clearRetry()
+                retryTimer = setTimeout(() => {
+                  retryTimer = undefined
+                  trigger("retry after a failed IP")
+                }, 60_000)
                 return
               }
               failedHunts = 0
@@ -288,6 +298,11 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
       InfiniteStop: () =>
         Effect.gen(function* () {
           pending.clear()
+          // Both retries go: the watch's own (2 s / 3 s / 3 min) and this file's 60 s one. Left
+          // running, either started a new rotation after the person pressed Stop.
+          trigger.cancel()
+          clearRetry()
+          failedHunts = 0
           const fiber = active
           active = undefined
           // Frees the lock now instead of waiting for the native call to settle. Safe: forceUnlock bumps the lock

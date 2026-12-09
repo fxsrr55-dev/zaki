@@ -279,11 +279,17 @@ export function proxyGate(listen: number, target: () => string | undefined) {
 
 export const cleanTrailingRetries = (sessionID: string) => native.cleanTrailingRetries(sessionID)
 
-export function startWatch(rotateNow: (sessionID: string) => void, swapNow: () => void) {
+export type WatchTrigger = ((why: string, sessionID?: string, fromStream?: boolean) => void) & {
+  /** Drops a retry the watch queued, so Stop cannot be followed by a rotation it scheduled. */
+  cancel: () => void
+}
+
+export function startWatch(rotateNow: (sessionID: string) => void, swapNow: () => void): WatchTrigger {
   let last = 0
   let streak = 0
   let fails = 0
   let swapped = 0
+  let retry: ReturnType<typeof setTimeout> | undefined
   const swap = () => {
     if (!getOptions().auto || Boolean(lockHolder()) || Date.now() - swapped < 3_000) return
     swapped = Date.now()
@@ -297,7 +303,15 @@ export function startWatch(rotateNow: (sessionID: string) => void, swapNow: () =
     if (sessionID) pending.add(sessionID)
     if (now - last > 180_000) streak = 0
     const decision = decide({ now, last, streak, locked: Boolean(lockHolder()), pending: pending.size > 0 })
-    if (decision.retryMs !== undefined) return void setTimeout(() => trigger(why), decision.retryMs)
+    // The queued retry carries the session through, so a chat that was waiting when the lock was
+    // held is still guarded by `isSessionBlocked` when the retry fires.
+    if (decision.retryMs !== undefined) {
+      retry = setTimeout(() => {
+        retry = undefined
+        trigger(why, sessionID, fromStream)
+      }, decision.retryMs)
+      return
+    }
     if (!decision.run) {
       if (decision.pause) autoStatus("auto-rotate paused: 10 rotations in a row, it tries again in 3 minutes")
       return
@@ -351,7 +365,12 @@ export function startWatch(rotateNow: (sessionID: string) => void, swapNow: () =
       await new Promise((r) => setTimeout(r, 1000))
     }
   })()
-  return trigger
+  return Object.assign(trigger, {
+    cancel: () => {
+      if (retry) clearTimeout(retry)
+      retry = undefined
+    },
+  })
 }
 
 export const agentsMdState = () => native.agentsMdState()
