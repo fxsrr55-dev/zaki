@@ -76,7 +76,8 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
     let active: Fiber.Fiber<Result, unknown> | undefined
     const guarded = (name: string, body: Effect.Effect<Result, unknown>, allowInfinite = false): Effect.Effect<Result> => {
       const release = lock(name)
-      if (!release) return Effect.succeed({ ok: false, message: `Another action is still running: ${lockHolder()}.` })
+      if (!release)
+        return Effect.succeed({ ok: false, busy: true, message: `Another action is still running: ${lockHolder()}.` } satisfies Result)
       const run = body.pipe(
         Effect.timeoutOrElse({
           duration: allowInfinite && getOptions().rotateForever ? "24 hours" : "4 minutes",
@@ -215,6 +216,13 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
                 return
               }
               if (!pending.size) return
+              // Another rotation held the lock: nothing failed and the chats are still held, so this
+              // must not spend one of the three tries or tell the person the IP hunt gave up.
+              if (net.busy) {
+                autoStatus(`another rotation is still running (${net.message}), retrying in 15 s`)
+                setTimeout(() => trigger("retry while another rotation runs"), 15_000)
+                return
+              }
               if (failedHunts < 3) {
                 failedHunts++
                 autoStatus(`no working IP (${net.message}), retrying in 60 s (${failedHunts}/3)`)
