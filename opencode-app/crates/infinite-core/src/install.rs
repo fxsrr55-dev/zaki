@@ -130,12 +130,34 @@ async fn tool_url(tool: &str) -> Result<String, String> {
     }
 }
 
+/// The common name as a whole attribute, quoted or not. A plain `contains` accepted any subject
+/// whose CN merely started with the company name, so a certificate issued for a different entity
+/// called `Cloudflare, Inc …` passed the check.
+fn has_cn(subject: &str, name: &str) -> bool {
+    for needle in [format!("CN={name}"), format!("CN=\"{name}\"")] {
+        let mut from = 0;
+        while let Some(idx) = subject[from..].find(&needle) {
+            let start = from + idx;
+            let end = start + needle.len();
+            let before_ok = start == 0
+                || subject[..start].ends_with(',')
+                || subject[..start].ends_with('\n')
+                || subject[..start].ends_with(' ');
+            let rest = &subject[end..];
+            let after_ok = rest.is_empty() || rest.starts_with(',') || rest.starts_with('\n');
+            if before_ok && after_ok {
+                return true;
+            }
+            from = end;
+        }
+    }
+    false
+}
+
 fn check_signer(tool: &str, subject: &str) -> bool {
     match tool {
-        "WARP" => {
-            subject.contains("CN=Cloudflare, Inc") || subject.contains("CN=\"Cloudflare, Inc")
-        }
-        "WIREGUARD" => subject.contains("CN=WireGuard LLC"),
+        "WARP" => has_cn(subject, "Cloudflare, Inc"),
+        "WIREGUARD" => has_cn(subject, "WireGuard LLC"),
         _ => false,
     }
 }
@@ -291,7 +313,19 @@ pub async fn install(
 
 #[cfg(test)]
 mod tests {
-    use super::install;
+    use super::{check_signer, install};
+
+    #[test]
+    fn signer_must_be_the_whole_common_name() {
+        assert!(check_signer("WARP", r#"CN="Cloudflare, Inc", O="Cloudflare, Inc.", C=US"#));
+        assert!(check_signer("WARP", "CN=Cloudflare, Inc, O=Cloudflare, C=US"));
+        assert!(check_signer("WIREGUARD", "CN=WireGuard LLC, O=WireGuard LLC, C=US"));
+        // Right prefix, different entity.
+        assert!(!check_signer("WARP", "CN=Cloudflare, Inc Malware"));
+        assert!(!check_signer("WARP", "CN=Cloudflare, Income"));
+        assert!(!check_signer("WIREGUARD", "CN=WireGuard LLCX"));
+        assert!(!check_signer("WARP", "CN=Someone Else"));
+    }
 
     #[test]
     fn refuses_unconfirmed_install() {
