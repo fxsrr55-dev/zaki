@@ -599,7 +599,12 @@ pub(super) async fn resume_session_impl(session_id: String) -> Result<Value, Str
         return Ok(Value::Bool(false));
     }
     if let Ok(mut g) = st().lock() {
-        g.resumed_at.insert(session_id.clone(), now_ms());
+        // Pruned on the way in: only the quiet window is ever read back, so an id that expires
+        // would otherwise sit in the map for as long as the app runs.
+        let now = now_ms();
+        g.resumed_at
+            .retain(|_, at| now - *at < super::RENDERER_QUIET_MS);
+        g.resumed_at.insert(session_id.clone(), now);
     }
     let _ = clean_trailing_retries(&session_id).await;
     let client = sidecar_client(15)?;

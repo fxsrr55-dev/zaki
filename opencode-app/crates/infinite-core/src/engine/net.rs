@@ -533,9 +533,14 @@ fn handle_socks_client(mut client: TcpStream, local_port: u16, is_tor: bool) {
         if rep[1] == 2 {
             let Some(u) = user else { return };
             let p = pass.unwrap_or_default();
-            let mut auth = vec![1, u.len() as u8];
+            // RFC 1929 carries the lengths in one byte each. Casting `as u8` wrapped anything
+            // longer into a short length and sent a mangled sub-negotiation; refuse it instead.
+            let (Ok(ulen), Ok(plen)) = (u8::try_from(u.len()), u8::try_from(p.len())) else {
+                return;
+            };
+            let mut auth = vec![1, ulen];
             auth.extend_from_slice(u.as_bytes());
-            auth.push(p.len() as u8);
+            auth.push(plen);
             auth.extend_from_slice(p.as_bytes());
             if up.write_all(&auth).is_err() || up.read_exact(&mut rep).is_err() || rep[1] != 0 {
                 return;

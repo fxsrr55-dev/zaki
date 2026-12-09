@@ -542,13 +542,28 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                     }
                 }
             }
-            worker::WorkerMsg::IpChecked { ok, message, ip, mode } => {
-                st.busy = false;
-                st.mode = mode;
-                st.status_ok = Some(ok);
-                if !message.is_empty() {
-                    st.status_message = message;
+            worker::WorkerMsg::IpChecked {
+                ok,
+                message,
+                ip,
+                mode,
+                manual,
+            } => {
+                // The poll reports on the connection, not on whatever action the person started
+                // while it ran: clearing `busy` here ended a mode switch with the check's status.
+                if manual {
+                    st.busy = false;
+                    st.status_ok = Some(ok);
+                    if !message.is_empty() {
+                        st.status_message = message;
+                    }
+                } else if !st.busy {
+                    st.status_ok = Some(ok);
+                    if !message.is_empty() {
+                        st.status_message = message;
+                    }
                 }
+                st.mode = mode;
                 if !ip.is_empty() {
                     st.current_ip = ip;
                 }
@@ -675,7 +690,10 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 if let Some(rec) = recovering {
                     if rec {
                         st.recovering = true;
-                    } else if !st.busy {
+                    } else if !rotating {
+                        // The rotation this banner describes is over, so the banner is stale even
+                        // when an unrelated action happens to hold `busy`: dropping it there left
+                        // "changing the IP…" up until the next recovery, with the IP already new.
                         st.recovering = false;
                         st.recovering_session = None;
                     }
@@ -718,7 +736,8 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.last_ip_poll = now;
                 st.tx.clone()
             };
-            worker::spawn_check_ip(tx, waker);
+            // A poll, not an action: it must not clear `busy` for whatever the person started.
+            worker::spawn_check_ip(tx, waker, false);
         }
     }
 
@@ -864,7 +883,7 @@ pub fn check_ip_now(host: &mut dyn InfiniteHost) {
         return;
     }
     st.busy = true;
-    worker::spawn_check_ip(st.tx.clone(), waker);
+    worker::spawn_check_ip(st.tx.clone(), waker, true);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
