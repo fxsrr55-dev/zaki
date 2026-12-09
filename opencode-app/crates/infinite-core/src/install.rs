@@ -191,15 +191,30 @@ pub async fn install(
     }
 
     let url = tool_url(&tool).await?;
-    let response = reqwest::get(&url).await.map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut response = client.get(&url).send().await.map_err(|e| e.to_string())?;
     if !response.status().is_success() {
         return Ok(serde_json::json!({
             "ok": false,
             "message": format!("Download failed (HTTP {}).", response.status().as_u16())
         }));
     }
-    let data = response.bytes().await.map_err(|e| e.to_string())?;
-    if data.len() < 1_000_000 || data.len() > 300_000_000 {
+    // Capped while it streams: an installer is between 1 MB and 300 MB, and a stalled or hostile
+    // response must not be buffered whole before its length is looked at.
+    let mut data: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|e| e.to_string())? {
+        if data.len() + chunk.len() > 300_000_000 {
+            return Ok(serde_json::json!({
+                "ok": false,
+                "message": "The download has an unexpected size; nothing was installed."
+            }));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    if data.len() < 1_000_000 {
         return Ok(serde_json::json!({
             "ok": false,
             "message": "The download has an unexpected size; nothing was installed."
@@ -210,10 +225,20 @@ pub async fn install(
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join(spec.file);
     std::fs::write(&file, &data).map_err(|e| e.to_string())?;
-    let fstr = file.to_string_lossy().into_owned();
+    // A checked installer is dead weight: dropping this removes it on every return path below, so
+    // a failed verification or a refused UAC never leaves a 300 MB file behind.
+    struct Discard(PathBuf);
+    impl Drop for Discard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _discard = Discard(file.clone());
+    // Inside a PowerShell single-quoted string, an apostrophe is escaped by doubling it.
+    let fq = file.to_string_lossy().replace('\'', "''");
 
     let sig_ps = format!(
-        "$s = Get-AuthenticodeSignature -LiteralPath '{fstr}'; \"$($s.Status)|$($s.SignerCertificate.Subject)\""
+        "$s = Get-AuthenticodeSignature -LiteralPath '{fq}'; \"$($s.Status)|$($s.SignerCertificate.Subject)\""
     );
     let (sig_ok, sig_out) = run_cmd("powershell", &["-NoProfile", "-Command", &sig_ps], 60_000);
     let mut parts = sig_out.trim().splitn(2, '|');
@@ -231,8 +256,12 @@ pub async fn install(
         }));
     }
 
+    // One argument string, with the path quoted inside it: `Start-Process -ArgumentList` joins an
+    // array with single spaces and adds no quoting of its own, so an unquoted path under a profile
+    // such as `C:\Users\John Smith` reaches msiexec as two arguments and the install fails with
+    // 1619 ("This installation package could not be opened").
     let msi = format!(
-        "Start-Process -FilePath msiexec.exe -ArgumentList '/i','{fstr}','/qn','/norestart' -Verb RunAs -Wait -PassThru | ForEach-Object {{ $_.ExitCode }}"
+        "Start-Process -FilePath msiexec.exe -ArgumentList '/i \"{fq}\" /qn /norestart' -Verb RunAs -Wait -PassThru | ForEach-Object {{ $_.ExitCode }}"
     );
     let (ran_ok, _) = run_cmd("powershell", &["-NoProfile", "-Command", &msi], 600_000);
     if !ran_ok || installed(tool.clone()).await? != serde_json::Value::Bool(true) {
