@@ -315,19 +315,28 @@ export function startWatch(rotateNow: (sessionID: string) => void, swapNow: () =
     rotateNow(sessionID)
   }
   setInterval(async () => {
-    const mode = getMode()
-    const opts = getOptions()
-    const ownList = (mode === "PROXY" && !!opts.custom) || mode === "SOCKS"
-    if (mode === "NONE" || Boolean(lockHolder()) || (!opts.auto && !ownList)) return
-    fails = (await checkIp()).ok ? 0 : fails + 1
-    if (fails < 2) return
-    fails = 0
-    if (opts.auto) return trigger("connection lost")
-    const release = lock()
-    if (!release) return
-    autoStatus("the proxy stopped answering, moving to the next one…")
-    const result = await rotateOnly().finally(release)
-    autoStatus(result.ok ? "moved to the next proxy" : result.message, true)
+    // The engine calls here reject when the native call fails (a missing or mismatched addon, a
+    // poisoned lock, an engine Err). Without this the whole callback rejected every 15 s as an
+    // unhandled rejection and the `fails` counter never moved, so the connection watchdog was dead
+    // for the rest of the session — the one failure this loop exists to catch.
+    try {
+      const mode = getMode()
+      const opts = getOptions()
+      const ownList = (mode === "PROXY" && !!opts.custom) || mode === "SOCKS"
+      if (mode === "NONE" || Boolean(lockHolder()) || (!opts.auto && !ownList)) return
+      fails = (await checkIp()).ok ? 0 : fails + 1
+      if (fails < 2) return
+      fails = 0
+      if (opts.auto) return trigger("connection lost")
+      const release = lock()
+      if (!release) return
+      autoStatus("the proxy stopped answering, moving to the next one…")
+      const result = await rotateOnly().finally(release)
+      autoStatus(result.ok ? "moved to the next proxy" : result.message, true)
+    } catch (error) {
+      // A failing engine call says nothing about the connection, so `fails` is left as it was.
+      console.error("[infinite] connection check failed:", error)
+    }
   }, 15_000)
   void (async () => {
     for (;;) {
