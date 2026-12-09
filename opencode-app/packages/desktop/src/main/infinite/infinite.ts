@@ -273,6 +273,12 @@ export function proxyGate(listen: number, target: () => string | undefined) {
         up.once("error", retry)
         up.once("close", retry)
         up.once("connect", () => {
+          // `until` is only re-checked when an attempt fails, and a proxy that accepts the connection
+          // and then says nothing has not failed yet: the client stayed paused on this socket for as
+          // long as the upstream kept it open, with the 75 s budget never looked at again. The close
+          // below is what schedules the next attempt.
+          const stall = setTimeout(() => up.destroy(), Math.max(0, until - Date.now()))
+          up.once("close", () => clearTimeout(stall))
           up.write(withProxyAuth(head, url))
           // The lookup gets the whole reply for the same reason, so a split status line is read
           // whole instead of being mistaken for a 2xx.
@@ -280,6 +286,9 @@ export function proxyGate(listen: number, target: () => string | undefined) {
           const onReply = (chunk: Buffer) => {
             reply = Buffer.concat([reply, chunk])
             if (reply.indexOf("\r\n\r\n") < 0 && reply.length <= MAX_GATE_HEAD) return
+            // A proxy that answered holds the tunnel for as long as it likes: the stall timer only
+            // covers the silence before the first byte.
+            clearTimeout(stall)
             up.removeListener("data", onReply)
             if (/^HTTP\/1\.\d 5/.test(reply.toString("latin1", 0, 12))) return retry()
             passed = true
