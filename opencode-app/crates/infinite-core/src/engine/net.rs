@@ -416,7 +416,26 @@ pub(super) fn spawn_socks_bridge(local_port: u16, is_tor: bool) {
         g.bridge_streams.entry(local_port).or_default();
     }
     std::thread::spawn(move || {
-        let Ok(listener) = TcpListener::bind(("127.0.0.1", local_port)) else {
+        // Retried like the gate: both apps share these ports, so the other one may still hold this
+        // one for a moment. Binding once and giving up removed the registration while the mode had
+        // already been marked up against `reachable()`, which then answered for whatever other
+        // process was listening here and every request went there instead of through the bridge.
+        let mut bound = None;
+        for _ in 0..300 {
+            let running = st()
+                .lock()
+                .map(|g| g.bridges.contains(&local_port))
+                .unwrap_or(false);
+            if !running {
+                break;
+            }
+            if let Ok(listener) = TcpListener::bind(("127.0.0.1", local_port)) {
+                bound = Some(listener);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let Some(listener) = bound else {
             if let Ok(mut g) = st().lock() {
                 g.bridges.remove(&local_port);
             }
