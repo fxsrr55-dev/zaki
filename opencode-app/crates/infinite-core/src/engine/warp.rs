@@ -445,8 +445,11 @@ async fn try_profile_endpoints(
                     } else if ep != saved_ep
                         && let Ok(txt) = std::fs::read_to_string(state_f)
                         && let Ok(mut v) = serde_json::from_str::<Value>(&txt)
+                        // Indexing with `v["profile"]["endpoint"]` panics when the file holds
+                        // `{}` or `"profile": null`; a malformed file must be skipped, not fatal.
+                        && let Some(profile) = v.get_mut("profile").and_then(Value::as_object_mut)
                     {
-                        v["profile"]["endpoint"] = Value::String(ep.clone());
+                        profile.insert("endpoint".into(), Value::String(ep.clone()));
                         let _ = std::fs::write(state_f, v.to_string());
                     }
                     return Ok(found);
