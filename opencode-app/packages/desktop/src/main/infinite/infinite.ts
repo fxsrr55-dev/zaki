@@ -235,12 +235,26 @@ function withProxyAuth(head: Buffer, url: URL) {
 }
 
 const gates = new Set<number>()
+// Enough for any CONNECT head or handshake reply; a peer that sends more than this before ending
+// its headers is not a client this gate can serve.
+const MAX_GATE_HEAD = 64 * 1024
 export function proxyGate(listen: number, target: () => string | undefined) {
   if (gates.has(listen)) return
   gates.add(listen)
   createServer((client) => {
     client.on("error", () => client.destroy())
-    client.once("data", (head) => {
+    // The request is read until its headers end, not just the first segment: a CONNECT with long
+    // headers (or a client that splits them) arrives in more than one chunk, and everything after
+    // the first used to stay in the socket and get piped as tunnel payload once the proxy answered
+    // — the proxy then read those bytes as the start of the stream and every request on it failed.
+    let head = Buffer.alloc(0)
+    const onHead = (chunk: Buffer) => {
+      head = Buffer.concat([head, chunk])
+      if (head.indexOf("\r\n\r\n") < 0) {
+        if (head.length > MAX_GATE_HEAD) client.destroy()
+        return
+      }
+      client.removeListener("data", onHead)
       client.pause()
       const until = Date.now() + 75_000
       const attempt = () => {
@@ -260,20 +274,29 @@ export function proxyGate(listen: number, target: () => string | undefined) {
         up.once("close", retry)
         up.once("connect", () => {
           up.write(withProxyAuth(head, url))
-          up.once("data", (reply) => {
+          // The lookup gets the whole reply for the same reason, so a split status line is read
+          // whole instead of being mistaken for a 2xx.
+          let reply = Buffer.alloc(0)
+          const onReply = (chunk: Buffer) => {
+            reply = Buffer.concat([reply, chunk])
+            if (reply.indexOf("\r\n\r\n") < 0 && reply.length <= MAX_GATE_HEAD) return
+            up.removeListener("data", onReply)
             if (/^HTTP\/1\.\d 5/.test(reply.toString("latin1", 0, 12))) return retry()
             passed = true
             up.removeListener("error", retry)
             up.removeListener("close", retry)
             up.on("error", () => client.destroy())
+            up.pause()
             client.write(reply)
             client.pipe(up)
             up.pipe(client)
-          })
+          }
+          up.on("data", onReply)
         })
       }
       attempt()
-    })
+    }
+    client.on("data", onHead)
   })
     .on("error", () => undefined)
     .listen(listen, "127.0.0.1")
