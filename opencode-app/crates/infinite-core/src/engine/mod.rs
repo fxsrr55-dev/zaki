@@ -556,8 +556,12 @@ pub(self) fn remember_result(res: Value) -> Value {
         && let Some(ip) = res["ip"].as_str().filter(|s| !s.is_empty())
     {
         let prev = st().lock().ok().and_then(|g| g.known.get(&mode).cloned());
+        // Moving off an address is not evidence that it is spent, and this wraps every connect path:
+        // Warp, Tor, Psiphon, Lantern, URnetwork, the proxy lists and every reconnect. Burning the
+        // address it left filled `burned` (200 entries, forgotten only 24 h after the first one) with
+        // healthy exits until rotation could no longer accept any of them and Auto answered "no
+        // working IP" with a fine connection — an empty list after a reinstall "fixed" it.
         if prev.as_deref() != Some(ip) {
-            burn_ip(prev.as_deref());
             drop_gate_tunnels();
         }
         if let Ok(mut g) = st().lock() {
