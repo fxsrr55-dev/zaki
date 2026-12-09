@@ -1745,6 +1745,13 @@ fn stopped_value(mode: String) -> Value {
     })
 }
 
+/// Under Auto, a route that fails twice or answers "limit" on two fresh exits is spent: Auto moves
+/// on to the next route instead of spending the rest of the attempts on the same one. A route
+/// picked by hand has nowhere to move to, so it keeps its whole budget.
+fn route_is_spent(fails: i64, limit_streak: i64, auto_route: bool) -> bool {
+    auto_route && (fails >= 2 || limit_streak >= probe::limit_streak_max(auto_route))
+}
+
 /// Rotates until the free model really answers on the new address. This is what makes "the limit
 /// is back" true instead of hopeful: an address that answers "limit" is spent, so the next one is
 /// tried, up to `max_tries` addresses. With nothing connected it connects WARP first.
@@ -1822,6 +1829,9 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     // Rotations or probes that failed in a row. Under Auto, two of them hand over to the next route
     // instead of spending every attempt on a route that is down.
     let mut fails = i64::from(state == "failed");
+    // A route that keeps answering "limit" on fresh exits is spent, not unlucky. Under Auto it
+    // hands over to the next route instead of spending every attempt on the same one.
+    let mut limit_streak = i64::from(state == "limit");
     // Every attempt the person set is used: a rotation that fails or an address that cannot be
     // tested is one spent attempt, not the end of the search.
     while state != "ok" && (load_saved().rotate_forever || tries < budget) {
@@ -1845,7 +1855,7 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
                 continue;
             }
         }
-        if fails >= 2 && load_saved().auto_route {
+        if route_is_spent(fails, limit_streak, load_saved().auto_route) {
             if !forever {
                 break;
             }
@@ -1860,6 +1870,7 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
                 }
             }
             fails = 0;
+            limit_streak = 0;
             if cancellable_sleep(Duration::from_secs(1), Some(cancel_at)).await {
                 return Ok(stopped_value(load_saved().mode));
             }
@@ -1929,6 +1940,7 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
         } else {
             fails = 0;
         }
+        limit_streak = if state == "limit" { limit_streak + 1 } else { 0 };
     }
     if rotation_cancelled(cancel_at) {
         return Ok(stopped_value(load_saved().mode));
@@ -2394,6 +2406,17 @@ mod tests {
         limit_session, lock, lock_holder, mode_port, next_switch_ticket, now_ms, parse_socks,
         plan_switch, st, switch_ticket, take_cut_ticket, find_trailing_barren_resume_id, unlock_epoch,
     };
+
+    #[test]
+    fn auto_hands_over_a_spent_route_to_the_next_one() {
+        assert!(!super::route_is_spent(0, 0, true));
+        assert!(!super::route_is_spent(1, 1, true));
+        assert!(super::route_is_spent(2, 0, true), "two failed rotations");
+        assert!(super::route_is_spent(0, 2, true), "two fresh exits still limited");
+        // A route picked by hand has nowhere to move on to: it keeps the attempts it was given.
+        assert!(!super::route_is_spent(0, 5, false));
+        assert!(!super::route_is_spent(9, 9, false));
+    }
 
     #[test]
     fn diagnostics_keep_the_last_twenty_status_lines() {

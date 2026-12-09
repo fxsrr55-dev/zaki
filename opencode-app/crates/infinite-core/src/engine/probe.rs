@@ -995,7 +995,7 @@ async fn hunt_chain(
 
 /// "limit" answers in a row before the hunt stops: Auto moves on to the next route after two, a
 /// route picked by hand keeps trying fresh exits a little longer.
-fn limit_streak_max(auto_route: bool) -> i64 {
+pub(super) fn limit_streak_max(auto_route: bool) -> i64 {
     if auto_route { 2 } else { 5 }
 }
 

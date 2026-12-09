@@ -604,11 +604,23 @@ async fn trigger_rotate_async(
     if mode != "WARP" && mode != "PROXY" {
         restart_sidecar();
     }
-    if let Some((url, pass)) = sidecar_url() {
-        let _ = set_sidecar(Some(url), pass);
-    }
     for sid in pending_take_all() {
-        let _ = resume_session(sid).await;
+        // A restarted sidecar publishes a new address and password a moment later, and a chat that
+        // never woke must stay queued: nothing else triggers another rotation for it.
+        let mut woke = false;
+        for _ in 0..3 {
+            if let Some((url, pass)) = sidecar_url() {
+                let _ = set_sidecar(Some(url), pass);
+            }
+            if resume_session(sid.clone()).await.unwrap_or(Value::Bool(false)).as_bool() == Some(true) {
+                woke = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+        if !woke {
+            pending_insert(&sid);
+        }
     }
 }
 
