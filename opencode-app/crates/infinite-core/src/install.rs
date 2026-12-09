@@ -260,16 +260,32 @@ pub async fn install(
     // array with single spaces and adds no quoting of its own, so an unquoted path under a profile
     // such as `C:\Users\John Smith` reaches msiexec as two arguments and the install fails with
     // 1619 ("This installation package could not be opened").
+    //
+    // The PID goes to a file before the wait, because run_cmd can only kill the PowerShell it
+    // started: on a timeout the elevated msiexec it launched kept installing while this function
+    // reported failure and queried `installed()` mid-install.
+    let pid_file = dir.join("msiexec.pid");
+    let pid_path = pid_file.to_string_lossy().into_owned();
     let msi = format!(
-        "Start-Process -FilePath msiexec.exe -ArgumentList '/i \"{fq}\" /qn /norestart' -Verb RunAs -Wait -PassThru | ForEach-Object {{ $_.ExitCode }}"
+        "$p = Start-Process -FilePath msiexec.exe -ArgumentList '/i \"{fq}\" /qn /norestart' -Verb RunAs -PassThru; Set-Content -LiteralPath '{pid_path}' -Value $p.Id; $p.WaitForExit(); $p.ExitCode"
     );
     let (ran_ok, _) = run_cmd("powershell", &["-NoProfile", "-Command", &msi], 600_000);
+    if !ran_ok {
+        if let Ok(text) = std::fs::read_to_string(&pid_file)
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            let _ = run_cmd("taskkill", &["/F", "/T", "/PID", &pid.to_string()], 30_000);
+        }
+    }
+    let _ = std::fs::remove_file(&pid_file);
     if !ran_ok || installed(tool.clone()).await? != serde_json::Value::Bool(true) {
+        let _ = std::fs::remove_file(&file);
         return Ok(serde_json::json!({
             "ok": false,
             "message": format!("{tool} was not installed (UAC refused or the installer failed).")
         }));
     }
+    let _ = std::fs::remove_file(&file);
     Ok(serde_json::json!({ "ok": true, "message": format!("{tool} installed.") }))
 }
 
