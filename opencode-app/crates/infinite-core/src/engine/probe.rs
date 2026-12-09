@@ -324,6 +324,23 @@ async fn probe_cli(
         let Ok(mut child) = cmd.spawn() else {
             return (false, false, String::new(), String::new());
         };
+        // Drain both pipes while the probe runs. Reading them only after the child exits deadlocks
+        // as soon as it writes more than the pipe buffer: it blocks on a write nobody is reading,
+        // the deadline kills a healthy run, and the route is marked broken for nothing.
+        fn drain<R: std::io::Read + Send + 'static>(
+            pipe: Option<R>,
+        ) -> Option<std::thread::JoinHandle<String>> {
+            pipe.map(|mut p| {
+                std::thread::spawn(move || {
+                    use std::io::Read as _;
+                    let mut buf = String::new();
+                    let _ = p.read_to_string(&mut buf);
+                    buf
+                })
+            })
+        }
+        let out_reader = drain(child.stdout.take());
+        let err_reader = drain(child.stderr.take());
         let deadline = std::time::Instant::now() + Duration::from_secs(60);
         let (ok, cancelled) = loop {
             if is_cancelled(cancel_at) {
@@ -343,18 +360,10 @@ async fn probe_cli(
                 }
             }
         };
+        let out = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+        let err = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
         if cancelled {
             return (false, true, String::new(), String::new());
-        }
-        let mut out = String::new();
-        let mut err = String::new();
-        if let Some(mut s) = child.stdout.take() {
-            use std::io::Read;
-            let _ = s.read_to_string(&mut out);
-        }
-        if let Some(mut s) = child.stderr.take() {
-            use std::io::Read;
-            let _ = s.read_to_string(&mut err);
         }
         (ok, false, out, err)
     })

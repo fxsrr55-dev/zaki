@@ -66,6 +66,38 @@ async function configPath() {
   return path.join(dir, "opencode.json")
 }
 
+// Reads the file that holds the person's OpenCode config. A file that cannot be read is not an
+// empty one: treating the two the same rewrites it with only `providers` and drops every other
+// key it held (model, theme, permissions, MCP servers), with no backup to put back.
+async function readConfig(file: string): Promise<{ ok: true; text: string; exists: boolean } | { ok: false; message: string }> {
+  try {
+    return { ok: true, text: await readFile(file, "utf8"), exists: true }
+  } catch (error) {
+    // SAFETY: a caught value is whatever was thrown; the two fields read here are optional on Error
+    // and ErrnoException, so an unexpected throw leaves them undefined instead of failing.
+    const thrown = error as Error & NodeJS.ErrnoException
+    if (thrown.code === "ENOENT") return { ok: true, text: "", exists: false }
+    return { ok: false, message: `${file} could not be read (${thrown.message ?? thrown}), so the providers were not saved.` }
+  }
+}
+
+// `opencode.jsonc` is a supported config name but this file is written back as plain JSON, so a
+// commented file would lose its comments at best and fail to parse at worst. Say which one it is
+// instead of answering "could not be saved".
+function parseConfig(file: string, text: string): { ok: true; config: Config } | { ok: false; message: string } {
+  if (!text.trim()) return { ok: true, config: {} }
+  try {
+    // SAFETY: JSON.parse can only produce JSON's value kinds; Config is the shape this file is
+    // written with, and every reader below tolerates a missing key.
+    return { ok: true, config: JSON.parse(text) as Config }
+  } catch (error) {
+    return {
+      ok: false,
+      message: `${file} is not plain JSON (${error instanceof Error ? error.message : String(error)}). Remove the comments or trailing commas and save again; the providers were not saved.`,
+    }
+  }
+}
+
 async function restrict(file: string) {
   if (process.platform === "win32") {
     await new Promise<void>((resolve) =>
@@ -79,7 +111,11 @@ async function restrict(file: string) {
 export async function saveProviders(input: Setup, options: { refreshOmni?: boolean } = {}) {
   await ensureProviders()
   const file = await configPath()
-  const config = JSON.parse((await readFile(file, "utf8").catch(() => "")) || "{}") as Config
+  const existing = await readConfig(file)
+  if (!existing.ok) return { ok: false, message: existing.message }
+  const parsed = parseConfig(file, existing.text)
+  if (!parsed.ok) return { ok: false, message: parsed.message }
+  const config = parsed.config
   const profile = JSON.parse(await readFile(path.join(app.getAppPath(), "resources", "provider-profile.json"), "utf8")) as Profile
   const providers = (config.providers ?? {}) as Record<string, Provider>
   const deepaiKey = input.deepaiKey.trim()
@@ -155,7 +191,7 @@ export async function saveProviders(input: Setup, options: { refreshOmni?: boole
   config.providers = providers
   delete config.provider
   await mkdir(path.dirname(file), { recursive: true })
-  if (await readFile(file).then(() => true, () => false)) {
+  if (existing.exists) {
     const backup = `${file}.bak-infinite-providers-${new Date().toISOString().replace(/[:.]/g, "-")}`
     await copyFile(file, backup)
     await restrict(backup)

@@ -164,18 +164,18 @@ pub(super) fn with_proxy_auth(head: &[u8], url: &url::Url) -> Vec<u8> {
     if url.username().is_empty() {
         return head.to_vec();
     }
-    let text = String::from_utf8_lossy(head);
-    let Some(end) = text.find("\r\n\r\n") else {
+    // The offset has to come from the raw bytes: a byte that is not valid UTF-8 becomes three
+    // bytes in a lossy copy, and the offset into that copy then points past the original.
+    let Some(end) = head.windows(4).position(|w| w == b"\r\n\r\n") else {
         return head.to_vec();
     };
     let u = decode_percent(url.username());
     let p = decode_percent(url.password().unwrap_or(""));
     let auth = STANDARD.encode(format!("{u}:{p}").as_bytes());
-    let head_prefix_bytes = text[..end].len();
     let mut out = Vec::with_capacity(head.len() + auth.len() + 32);
-    out.extend_from_slice(&head[..head_prefix_bytes]);
+    out.extend_from_slice(&head[..end]);
     out.extend_from_slice(format!("\r\nProxy-Authorization: Basic {auth}").as_bytes());
-    out.extend_from_slice(&head[head_prefix_bytes..]);
+    out.extend_from_slice(&head[end..]);
     out
 }
 
@@ -669,7 +669,30 @@ pub(super) fn ensure_proxy_gate_for_mode(mode: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{direct_target, own_proxy, parse_ipify, socks_addr, spawn_proxy_gate};
+    use super::{direct_target, own_proxy, parse_ipify, socks_addr, spawn_proxy_gate, with_proxy_auth};
+
+    #[test]
+    fn proxy_auth_lands_before_the_end_of_the_head_even_when_it_is_not_utf8() {
+        let url = url::Url::parse("http://user:pass@proxy.example:3128").unwrap();
+        // A stray byte that is not valid UTF-8 grows to three bytes in a lossy copy, so an offset
+        // taken from that copy slices the wrong place (or past the end).
+        let mut head = b"GET http://example.com/ HTTP/1.1\r\nX-Raw: ".to_vec();
+        head.push(0xff);
+        head.extend_from_slice(b"\r\nHost: example.com\r\n\r\n");
+        let out = with_proxy_auth(&head, &url);
+        let text = String::from_utf8_lossy(&out);
+        assert_eq!(
+            text,
+            String::from_utf8_lossy(&head)
+                .replace("\r\n\r\n", "\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\n\r\n")
+        );
+        // A head without the blank line is left alone instead of being cut.
+        let bare = b"GET http://example.com/ HTTP/1.1\r\n".to_vec();
+        assert_eq!(with_proxy_auth(&bare, &url), bare);
+        // No credentials in the proxy URL: nothing to add.
+        let plain = url::Url::parse("http://proxy.example:3128").unwrap();
+        assert_eq!(with_proxy_auth(&head, &plain), head);
+    }
 
     #[test]
     fn gate_takes_over_its_port_once_the_other_app_frees_it() {

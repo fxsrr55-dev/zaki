@@ -293,7 +293,12 @@ export function startWatch(rotateNow: (sessionID: string) => void, swapNow: () =
   const trigger = (why: string, sessionID = "", fromStream = false) => {
     const now = Date.now()
     if (sessionID && native.isSessionBlocked(sessionID, fromStream, now)) return
-    if (!getOptions().auto) return
+    if (!getOptions().auto) {
+      // Nothing will resume a chat while auto-rotate is off, so a held id would only leak into the
+      // next round and wake a chat that is not waiting.
+      pending.clear()
+      return
+    }
     if (sessionID) pending.add(sessionID)
     if (now - last > 180_000) streak = 0
     const decision = decide({ now, last, streak, locked: Boolean(lockHolder()), pending: pending.size > 0 })
