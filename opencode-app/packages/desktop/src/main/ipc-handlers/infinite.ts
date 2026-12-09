@@ -195,11 +195,17 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
               )
             : []
           const sent = resumed.filter(Boolean).length + retried.filter(Boolean).length
-          console.info(`[auto-rotate] ${chats.length} chat(s) resumed in ${seconds}s (${sent} resumed)`)
+          // A rejection and a refusal look alike, so whichever chats still did not come back are
+          // named: the old message said only "0 of 1 chat(s) resumed", with nothing to act on.
+          const still = missed.filter((_, index) => !retried[index])
+          console.info(
+            `[auto-rotate] ${chats.length} chat(s) resumed in ${seconds}s (${sent} resumed)${still.length ? `, not resumed: ${still.join(", ")}` : ""}`,
+          )
+          const reason = still.length ? ` (not resumed: ${still.join(", ")})` : ""
           autoStatus(
             sent === chats.length
               ? `new IP ${net.ip ?? ""} in ${seconds}s, ${sent} chat(s) resumed`
-              : `new IP ${net.ip ?? ""} in ${seconds}s, ${sent} of ${chats.length} chat(s) resumed`,
+              : `new IP ${net.ip ?? ""} in ${seconds}s, ${sent} of ${chats.length} chat(s) resumed${reason}`,
             true,
           )
           return net
