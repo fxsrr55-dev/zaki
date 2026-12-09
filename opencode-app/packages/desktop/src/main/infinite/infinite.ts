@@ -129,7 +129,7 @@ const syncSidecar = () => {
 syncSidecar()
 SidecarCredentials.onChange(syncSidecar)
 app?.once?.("will-quit", () => {
-  void tokenTracker.flush()
+  tokenTracker.flushSync()
   native.shutdownChildren()
 })
 
