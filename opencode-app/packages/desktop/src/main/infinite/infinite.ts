@@ -337,11 +337,14 @@ export function startWatch(rotateNow: (sessionID: string) => void, swapNow: () =
     autoStatus(`${why}, changing the IP…`)
     rotateNow(sessionID)
   }
+  // `checkIp` is two 20 s curls in the engine, so a tick can outlive the 15 s interval that started
+  // it. Two overlapping ticks read the same failure twice, counted it as two and fired "connection
+  // lost" after a single drop; and the second one could take the lock for a rotation the first was
+  // already running. One tick at a time.
+  let polling = false
   setInterval(async () => {
-    // The engine calls here reject when the native call fails (a missing or mismatched addon, a
-    // poisoned lock, an engine Err). Without this the whole callback rejected every 15 s as an
-    // unhandled rejection and the `fails` counter never moved, so the connection watchdog was dead
-    // for the rest of the session — the one failure this loop exists to catch.
+    if (polling) return
+    polling = true
     try {
       const mode = getMode()
       const opts = getOptions()
@@ -357,8 +360,14 @@ export function startWatch(rotateNow: (sessionID: string) => void, swapNow: () =
       const result = await rotateOnly().finally(release)
       autoStatus(result.ok ? "moved to the next proxy" : result.message, true)
     } catch (error) {
-      // A failing engine call says nothing about the connection, so `fails` is left as it was.
+      // The engine calls here reject when the native call fails (a missing or mismatched addon, a
+      // poisoned lock, an engine Err). Without this the whole callback rejected every 15 s as an
+      // unhandled rejection and the `fails` counter never moved, so the connection watchdog was dead
+      // for the rest of the session — the one failure this loop exists to catch. A failing engine
+      // call also says nothing about the connection, so `fails` is left as it was.
       console.error("[infinite] connection check failed:", error)
+    } finally {
+      polling = false
     }
   }, 15_000)
   void (async () => {
