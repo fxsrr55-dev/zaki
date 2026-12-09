@@ -653,7 +653,9 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                     st.proxy_input = TextEdit::new(&next);
                     st.proxy_url_input = TextEdit::new("");
                 }
-                st.status_ok = Some(ok);
+                // The download says nothing about the connection: the dot keeps what the last check
+                // found, the same rule OptionsSaved follows. Painted red here, a typo in the list URL
+                // read as "Not connected" while the tunnel was fine.
                 st.status_message = message;
             }
             worker::WorkerMsg::ProvidersResult {
@@ -672,12 +674,13 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 }
                 st.provider_status = provider_status;
                 st.providers_note = Some((ok, message.clone()));
-                st.status_ok = Some(ok);
+                // Same rule: a provider save or a sign-in is not a connection check. The note beside
+                // the key fields says what happened; the dot stays with the tunnel.
                 st.status_message = message;
             }
             worker::WorkerMsg::DictateResult { ok, message } => {
                 if !ok && !message.is_empty() {
-                    st.status_ok = Some(false);
+                    // A microphone or permission problem is not a lost connection either.
                     st.status_message = message;
                 }
             }
