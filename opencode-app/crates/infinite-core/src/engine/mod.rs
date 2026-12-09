@@ -1565,9 +1565,29 @@ pub async fn check_ip() -> Result<Value, String> {
         return Ok(serde_json::json!({ "ok": false, "message": "connecting…" }));
     }
     let ip = net::exit_ip(url.as_deref(), "10", 20_000).await;
+    // A tunnel that is up keeps its own rule: a health check never reconfigures it. Tor, Psiphon and
+    // Lantern above already restart only a core that is gone, and WARP was the one that did not —
+    // it reconnected from here whenever the probe failed, which hands out a new address and breaks a
+    // session that was counting on the old one, every 15 s if the upstream was flaky.
+    let warp_down = st()
+        .lock()
+        .map(|g| {
+            let port = if g.warp_tunnel { WARP_DIRECT_PORT } else { WARP_PORT };
+            !local_listening(port)
+        })
+        .unwrap_or(false);
+    // With the tunnel still up, a failed probe is retried before it is reported as "not
+    // connected": roaming between access points or a laptop waking up drops one curl, and a red bar
+    // sends the person to Fix connection for a tunnel that never went down.
+    let ip = if ip.is_none() && !warp_down && mode == "WARP" {
+        net::exit_ip(url.as_deref(), "10", 8_000).await
+    } else {
+        ip
+    };
     let active_rotation = is_rotating() || st().lock().ok().is_some_and(|g| g.locked);
     if ip.is_none()
         && mode == "WARP"
+        && warp_down
         && !active_rotation
         && let Ok(epoch_val) = lock(None, None)
         && let Some(epoch) = epoch_val.as_f64()
