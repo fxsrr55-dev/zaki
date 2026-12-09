@@ -181,10 +181,20 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
             return net
           }
           autoStatus(`new IP ${net.ip ?? ""} works, resuming ${chats.length} chat(s)…`)
-          const results = yield* Effect.promise(() =>
+          // `resumeSession` refuses while the service is still settling on the new address, which is
+          // the window this runs in. The call already fell back to false and nothing put the chat
+          // back: it stayed stopped on the free limit until the person typed into it, with only a
+          // "3 of 4 chats resumed" line to show for it. One retry recovers the transient case.
+          const resumed = yield* Effect.promise(() =>
             Promise.all(chats.map((id) => resumeSession(id).catch(() => false))),
           )
-          const sent = results.filter(Boolean).length
+          const missed = chats.filter((_, index) => !resumed[index])
+          const retried = missed.length
+            ? yield* Effect.promise(() =>
+                Promise.all(missed.map((id) => resumeSession(id).catch(() => false))),
+              )
+            : []
+          const sent = resumed.filter(Boolean).length + retried.filter(Boolean).length
           console.info(`[auto-rotate] ${chats.length} chat(s) resumed in ${seconds}s (${sent} resumed)`)
           autoStatus(
             sent === chats.length
