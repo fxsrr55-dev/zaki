@@ -20,7 +20,9 @@ if (!process.env.OPENCODE_NATIVE_DIR) {
 const nativeFetch = globalThis.fetch
 
 export type Mode = "WARP" | "TOR" | "PROXY" | "SOCKS" | "MULLVAD" | "WINDSCRIBE" | "PSIPHON" | "LANTERN" | "URNETWORK" | "NONE"
-export type Result = { ok: boolean; message: string; ip?: string }
+// `busy` marks a refusal that is not a failure: another rotation already held the lock, so the caller
+// should wait for it instead of counting the attempt against its own retry budget.
+export type Result = { ok: boolean; message: string; ip?: string; busy?: boolean }
 export type Options = {
   auto: boolean
   country: string
