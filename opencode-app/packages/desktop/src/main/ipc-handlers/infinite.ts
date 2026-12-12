@@ -76,7 +76,8 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
     let active: Fiber.Fiber<Result, unknown> | undefined
     const guarded = (name: string, body: Effect.Effect<Result, unknown>, allowInfinite = false): Effect.Effect<Result> => {
       const release = lock(name)
-      if (!release) return Effect.succeed({ ok: false, message: `Another action is still running: ${lockHolder()}.` })
+      if (!release)
+        return Effect.succeed({ ok: false, busy: true, message: `Another action is still running: ${lockHolder()}.` } satisfies Result)
       const run = body.pipe(
         Effect.timeoutOrElse({
           duration: allowInfinite && getOptions().rotateForever ? "24 hours" : "4 minutes",
@@ -180,15 +181,31 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
             return net
           }
           autoStatus(`new IP ${net.ip ?? ""} works, resuming ${chats.length} chat(s)…`)
-          const results = yield* Effect.promise(() =>
+          // `resumeSession` refuses while the service is still settling on the new address, which is
+          // the window this runs in. The call already fell back to false and nothing put the chat
+          // back: it stayed stopped on the free limit until the person typed into it, with only a
+          // "3 of 4 chats resumed" line to show for it. One retry recovers the transient case.
+          const resumed = yield* Effect.promise(() =>
             Promise.all(chats.map((id) => resumeSession(id).catch(() => false))),
           )
-          const sent = results.filter(Boolean).length
-          console.info(`[auto-rotate] ${chats.length} chat(s) resumed in ${seconds}s (${sent} resumed)`)
+          const missed = chats.filter((_, index) => !resumed[index])
+          const retried = missed.length
+            ? yield* Effect.promise(() =>
+                Promise.all(missed.map((id) => resumeSession(id).catch(() => false))),
+              )
+            : []
+          const sent = resumed.filter(Boolean).length + retried.filter(Boolean).length
+          // A rejection and a refusal look alike, so whichever chats still did not come back are
+          // named: the old message said only "0 of 1 chat(s) resumed", with nothing to act on.
+          const still = missed.filter((_, index) => !retried[index])
+          console.info(
+            `[auto-rotate] ${chats.length} chat(s) resumed in ${seconds}s (${sent} resumed)${still.length ? `, not resumed: ${still.join(", ")}` : ""}`,
+          )
+          const reason = still.length ? ` (not resumed: ${still.join(", ")})` : ""
           autoStatus(
             sent === chats.length
               ? `new IP ${net.ip ?? ""} in ${seconds}s, ${sent} chat(s) resumed`
-              : `new IP ${net.ip ?? ""} in ${seconds}s, ${sent} of ${chats.length} chat(s) resumed`,
+              : `new IP ${net.ip ?? ""} in ${seconds}s, ${sent} of ${chats.length} chat(s) resumed${reason}`,
             true,
           )
           return net
@@ -219,6 +236,17 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
               // Nothing is waiting any more: the person stopped, or the previous round reported them.
               if (!pending.size) {
                 failedHunts = 0
+                return
+              }
+              // Another rotation held the lock: nothing failed and the chats are still held, so this
+              // must not spend one of the three tries or tell the person the IP hunt gave up.
+              if (net.busy) {
+                autoStatus(`another rotation is still running (${net.message}), retrying in 15 s`)
+                clearRetry()
+                retryTimer = setTimeout(() => {
+                  retryTimer = undefined
+                  trigger("retry while another rotation runs")
+                }, 15_000)
                 return
               }
               if (failedHunts < 3) {

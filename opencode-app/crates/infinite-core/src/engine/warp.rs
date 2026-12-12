@@ -445,8 +445,11 @@ async fn try_profile_endpoints(
                     } else if ep != saved_ep
                         && let Ok(txt) = std::fs::read_to_string(state_f)
                         && let Ok(mut v) = serde_json::from_str::<Value>(&txt)
+                        // Indexing with `v["profile"]["endpoint"]` panics when the file holds
+                        // `{}` or `"profile": null`; a malformed file must be skipped, not fatal.
+                        && let Some(profile) = v.get_mut("profile").and_then(Value::as_object_mut)
                     {
-                        v["profile"]["endpoint"] = Value::String(ep.clone());
+                        profile.insert("endpoint".into(), Value::String(ep.clone()));
                         let _ = std::fs::write(state_f, v.to_string());
                     }
                     return Ok(found);
@@ -861,7 +864,7 @@ async fn connect_builtin(force_new: bool, cancel_at: Option<u64>) -> (Value, Opt
 
 /// The Cloudflare app failed (no registration, it will not run as a proxy on 40000, or it does not
 /// answer). Under "Automatic" the bundled tunnel takes over instead of WARP failing outright.
-async fn client_failed(res: Value) -> (Value, Option<String>) {
+async fn client_failed(res: Value, cancel_at: Option<u64>) -> (Value, Option<String>) {
     if warp_engine() == "client" || !warp_tunnel_path().exists() {
         return (res, None);
     }
@@ -870,7 +873,10 @@ async fn client_failed(res: Value) -> (Value, Option<String>) {
         g.warp_client_failed = true;
     }
     run_warp(&["disconnect"]).await;
-    connect_builtin(false, None).await
+    // The Stop token goes through: the fallback is a registration plus up to twelve endpoint
+    // attempts, and a Stop pressed while the Cloudflare app was failing used to be ignored for all
+    // of it.
+    connect_builtin(false, cancel_at).await
 }
 
 /// The trace says the request went through WARP: `warp=on`, `warp=plus` (WARP+), anything but `off`.
@@ -950,14 +956,14 @@ async fn connect_warp_cancellable(cancel_at: Option<u64>) -> (Value, Option<Stri
         }
     }
     if !reg_ok {
-        return client_failed(serde_json::json!({ "ok": false, "message": "Could not create a WARP registration (Cloudflare is refusing new ones for now)." })).await;
+        return client_failed(serde_json::json!({ "ok": false, "message": "Could not create a WARP registration (Cloudflare is refusing new ones for now)." }), cancel_at).await;
     }
     remember_client_mode().await;
     run_warp(&["mode", "proxy"]).await;
     let port_s = WARP_PORT.to_string();
     run_warp(&["proxy", "port", &port_s]).await;
     if !run_warp(&["connect"]).await.0 {
-        return client_failed(serde_json::json!({ "ok": false, "message": "warp-cli connect failed." })).await;
+        return client_failed(serde_json::json!({ "ok": false, "message": "warp-cli connect failed." }), cancel_at).await;
     }
     match wait_warp_proxy(cancel_at).await {
         Some((ip, loc)) => (
@@ -969,7 +975,7 @@ async fn connect_warp_cancellable(cancel_at: Option<u64>) -> (Value, Option<Stri
             None,
         ),
         None => {
-            client_failed(serde_json::json!({ "ok": false, "message": "WARP does not answer on 127.0.0.1:40000." })).await
+            client_failed(serde_json::json!({ "ok": false, "message": "WARP does not answer on 127.0.0.1:40000." }), cancel_at).await
         }
     }
 }

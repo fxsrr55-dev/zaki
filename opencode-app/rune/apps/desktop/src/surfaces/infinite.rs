@@ -204,7 +204,12 @@ pub(crate) fn on_step_failed(s: &mut App, sid: &str, data: &Value) {
         || msg.contains("Too Many Requests");
     if is_limit {
         start_recovering(s, sid, "Free limit reached. Changing the IP…");
-        if !s.infinite().busy
+        // One owner. The watch loop reads the same event from the sidecar and already carries the
+        // whole contract: hold the chat, rotate, resume it. Rotating here as well made it wait for
+        // this rotation's lock and then rotate a second time for the same chat, and this path
+        // never resumed anything, so a rotation it did win left the chat stopped on the new IP.
+        if !infinite_core::watch::request_limit_recovery(sid)
+            && !s.infinite().busy
             && !s.infinite().bg_rotating
             && !infinite_core::engine::is_rotating()
         {

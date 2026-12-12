@@ -214,6 +214,10 @@ pub(super) async fn start_tor() -> Value {
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
     }
+    // A Tor that never bootstrapped is not worth keeping: left alive it keeps its SOCKS port open,
+    // the next click takes the warm path, the bare connect succeeds, and the app reports "Tor
+    // active" over a daemon with no circuit while every request behind it fails.
+    stop_tor().await;
     serde_json::json!({ "ok": false, "message": "Tor did not finish connecting in 90 s." })
 }
 
