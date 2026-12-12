@@ -5,6 +5,7 @@ import { createServer } from "node:http"
 import { chmod, copyFile, mkdir, readdir, readFile, unlink, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { type ParseError, applyEdits, modify, parse, printParseErrorCode } from "jsonc-parser"
 import { loadRustAddon } from "./rust-addon"
 
 import { readFileSync } from "node:fs"
@@ -81,27 +82,48 @@ async function readConfig(file: string): Promise<{ ok: true; text: string; exist
   }
 }
 
-// `opencode.jsonc` is a supported config name but this file is written back as plain JSON, so a
-// commented file would lose its comments at best and fail to parse at worst. Say which one it is
-// instead of answering "could not be saved".
+// `configPath()` prefers `opencode.jsonc`, and that file exists precisely to hold comments and
+// trailing commas: the server reads it that way. Refusing to parse it left the person who keeps one
+// unable to save their providers at all, with nothing to do but hand-edit the file.
 function parseConfig(file: string, text: string): { ok: true; config: Config } | { ok: false; message: string } {
   if (!text.trim()) return { ok: true, config: {} }
-  try {
-    // SAFETY: JSON.parse can only produce JSON's value kinds; Config is the shape this file is
-    // written with, and every reader below tolerates a missing key.
-    return { ok: true, config: JSON.parse(text) as Config }
-  } catch (error) {
+  const errors: ParseError[] = []
+  const parsed = parse(text, errors, { allowTrailingComma: true })
+  if (errors.length) {
+    const first = errors[0]
     return {
       ok: false,
-      message: `${file} is not plain JSON (${error instanceof Error ? error.message : String(error)}). Remove the comments or trailing commas and save again; the providers were not saved.`,
+      message: `${file} could not be parsed (${printParseErrorCode(first.error)} at offset ${first.offset}); the providers were not saved.`,
     }
   }
+  // SAFETY: a parsed document is JSON's value kinds; Config is the shape this file is written with,
+  // and every reader below tolerates a missing key.
+  return { ok: true, config: parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Config) : {} }
+}
+
+// Rewriting the whole document as JSON dropped every comment in an `opencode.jsonc`, which is the
+// one thing that file is for. Editing the text in place touches only the keys this function owns.
+function writeConfig(text: string, config: Config) {
+  const formatting = { formattingOptions: { insertSpaces: true, tabSize: 2, eol: "\n" } }
+  let next = text.trim() ? text : "{}\n"
+  next = applyEdits(next, modify(next, ["providers"], config.providers, formatting))
+  // The old singular key is gone from the schema; a config that still has it would keep confusing
+  // the next reader.
+  next = applyEdits(next, modify(next, ["provider"], undefined, formatting))
+  return next.endsWith("\n") ? next : `${next}\n`
 }
 
 async function restrict(file: string) {
   if (process.platform === "win32") {
-    await new Promise<void>((resolve) =>
-      execFile("icacls", [file, "/inheritance:r", "/grant:r", `${os.userInfo().username}:F`], { timeout: 5_000, windowsHide: true }, () => resolve()),
+    // A discarded error left the key file with inherited permissions while the save reported
+    // success. Reject instead, so the caller can say the keys are not restricted.
+    await new Promise<void>((resolve, reject) =>
+      execFile(
+        "icacls",
+        [file, "/inheritance:r", "/grant:r", `${os.userInfo().username}:F`],
+        { timeout: 5_000, windowsHide: true },
+        (error, _stdout, stderr) => (error ? reject(new Error(stderr.trim() || error.message)) : resolve()),
+      ),
     )
     return
   }
@@ -189,19 +211,29 @@ export async function saveProviders(input: Setup, options: { refreshOmni?: boole
   providers.omniroute = omniroute
 
   config.providers = providers
-  delete config.provider
   await mkdir(path.dirname(file), { recursive: true })
   if (existing.exists) {
     const backup = `${file}.bak-infinite-providers-${new Date().toISOString().replace(/[:.]/g, "-")}`
     await copyFile(file, backup)
-    await restrict(backup)
+    await restrict(backup).catch((error: unknown) => {
+      console.warn("[infinite] backup permissions could not be restricted:", error)
+    })
     const dir = path.dirname(file)
     const prefix = `${path.basename(file)}.bak-infinite-providers-`
     const old = (await readdir(dir).catch(() => [] as string[])).filter((e) => e.startsWith(prefix)).sort()
     for (const stale of old.slice(0, Math.max(0, old.length - 3))) await unlink(path.join(dir, stale)).catch(() => {})
   }
-  await writeFile(file, `${JSON.stringify(config, null, 2)}\n`, { encoding: "utf8", mode: 0o600 })
-  await restrict(file)
+  await writeFile(file, writeConfig(existing.text, config), { encoding: "utf8", mode: 0o600 })
+  try {
+    await restrict(file)
+  } catch (error) {
+    // The keys are written, so this cannot pretend nothing happened: say the save landed and that
+    // the file is still readable by other accounts on the machine.
+    return {
+      ok: false,
+      message: `Providers saved in ${file}, but its permissions could not be restricted (${error instanceof Error ? error.message : String(error)}). The API keys are readable by other accounts on this machine.`,
+    }
+  }
   return {
     ok: true,
     message: `Providers saved in ${file}. DeepAI: ${providers.deepai ? "listed" : "missing"}; OmniRoute: ${providers.omniroute ? "listed" : "missing"}.${modelNote}`,
