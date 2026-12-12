@@ -38,8 +38,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tor_proxy::{
-    pick_proxy, proxy_works, refill_pool, rotate_proxy, rotate_socks, rotate_tor, rotate_vpn,
-    start_tor, stop_tor,
+    pick_proxy, proxy_works as tor_proxy_works, refill_pool, rotate_proxy_cancellable, rotate_socks,
+    rotate_tor, rotate_vpn, start_tor, stop_tor,
 };
 use warp::{connect_warp, warp_direct_stop, warp_proxy};
 
@@ -550,6 +550,51 @@ pub fn upstream_url() -> Option<String> {
     }
 }
 
+static EGRESS_EPOCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn egress_epoch_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("OPENCODE_EGRESS_EPOCH_FILE").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    if cfg!(test) {
+        return None;
+    }
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("APPDATA"))
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("state"))
+        })?;
+    Some(base.join("opencode-infinite").join("egress-epoch"))
+}
+
+pub(self) fn write_egress_epoch(path: &Path) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let seq = EGRESS_EPOCH_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let _ = std::fs::write(path, format!("{seq}-{ms}"));
+}
+
+pub(crate) fn bump_egress_epoch() {
+    let Some(path) = egress_epoch_path() else {
+        return;
+    };
+    write_egress_epoch(&path);
+}
+
 pub(self) fn remember_result(res: Value) -> Value {
     let mode = load_saved().mode;
     if res["ok"].as_bool() == Some(true)
@@ -563,6 +608,7 @@ pub(self) fn remember_result(res: Value) -> Value {
         // working IP" with a fine connection — an empty list after a reinstall "fixed" it.
         if prev.as_deref() != Some(ip) {
             drop_gate_tunnels();
+            bump_egress_epoch();
         }
         if let Ok(mut g) = st().lock() {
             g.known.insert(mode, ip.to_string());
@@ -895,7 +941,17 @@ pub async fn prepare_mode() -> Result<Value, String> {
         });
         return Ok(js::undefined());
     }
-    if mode == "PROXY" {
+    let custom_fb = {
+        #[cfg(feature = "personal-proxyfb")]
+        {
+            crate::personal_proxyfb::is_enabled()
+        }
+        #[cfg(not(feature = "personal-proxyfb"))]
+        {
+            false
+        }
+    };
+    if mode == "PROXY" && !custom_fb {
         tokio::spawn(refill_pool());
     }
     if mode == "SOCKS" {
@@ -948,6 +1004,16 @@ pub async fn prepare_mode() -> Result<Value, String> {
         return Ok(js::undefined());
     }
     if mode == "PROXY" {
+        #[cfg(feature = "personal-proxyfb")]
+        if crate::personal_proxyfb::is_enabled() {
+            let _ = auto_status("connecting ProxyFB…".into(), None, None);
+            tokio::spawn(async {
+                let res = remember_result(crate::personal_proxyfb::engine_apply().await);
+                let msg = res["message"].as_str().unwrap_or("").to_string();
+                let _ = auto_status(msg, Some(true), None);
+            });
+            return Ok(js::undefined());
+        }
         let mut s = load_saved();
         s.proxy = None;
         save_saved(&s);
@@ -981,18 +1047,48 @@ pub async fn rotate(m: String) -> Result<Value, String> {
     rotate_cancellable(m, None).await
 }
 
+pub(crate) async fn proxy_works(p: &str) -> bool {
+    tor_proxy_works(p).await
+}
+
+#[cfg(feature = "personal-proxyfb")]
+pub(crate) fn active_proxy() -> Option<String> {
+    load_saved().proxy
+}
+
+pub(crate) fn set_active_proxy(proxy: Option<String>) {
+    let mut s = load_saved();
+    if s.proxy == proxy {
+        return;
+    }
+    s.proxy = proxy;
+    save_saved(&s);
+    drop_gate_tunnels();
+    bump_egress_epoch();
+}
+
+pub(crate) async fn check_proxy_exit_ip(proxy: &str) -> Option<String> {
+    net::exit_ip(Some(proxy), "10", 12_000).await
+}
+
 pub(crate) async fn rotate_cancellable(m: String, cancel_at: Option<u64>) -> Result<Value, String> {
-    match m.as_str() {
+    let res = match m.as_str() {
         "WARP" => Ok(warp::rotate_warp_cancellable(cancel_at).await),
         "TOR" => Ok(rotate_tor().await),
-        "PROXY" => Ok(rotate_proxy().await),
+        "PROXY" => Ok(rotate_proxy_cancellable(cancel_at).await),
         "SOCKS" => Ok(rotate_socks().await),
         "MULLVAD" | "WINDSCRIBE" => rotate_vpn(&m).await,
         "PSIPHON" => Ok(rotate_psiphon().await),
         "LANTERN" => Ok(rotate_lantern().await),
         "URNETWORK" => Ok(rotate_urnetwork().await),
         _ => Ok(serde_json::json!({ "ok": true, "message": "No proxy (NONE)." })),
+    };
+    if let Ok(val) = &res
+        && val["ok"].as_bool() == Some(true)
+    {
+        bump_egress_epoch();
     }
+    res
 }
 
 /// Port of `applyMode` (`infinite.ts:1146`).
@@ -1011,6 +1107,10 @@ pub async fn apply_mode(next: String) -> Result<Value, String> {
             }
         }
         "PROXY" => {
+            #[cfg(feature = "personal-proxyfb")]
+            if crate::personal_proxyfb::is_enabled() {
+                return Ok(remember_result(crate::personal_proxyfb::engine_apply().await));
+            }
             let s = load_saved();
             let kept = if s.custom.is_some() { None } else { s.proxy };
             if let Some(ref kp) = kept
@@ -1560,7 +1660,24 @@ pub async fn check_ip() -> Result<Value, String> {
     if mode == "SOCKS" {
         spawn_socks_bridge(SOCKS_HTTP, false);
     }
-    let url = upstream_url();
+    #[cfg_attr(not(feature = "personal-proxyfb"), allow(unused_mut))]
+    let mut url = upstream_url();
+    let active_rotation = is_rotating() || st().lock().ok().is_some_and(|g| g.locked);
+    #[cfg(feature = "personal-proxyfb")]
+    if mode == "PROXY"
+        && url.is_none()
+        && crate::personal_proxyfb::is_enabled()
+        && !active_rotation
+        && let Ok(epoch_val) = lock(None, None)
+        && let Some(epoch) = epoch_val.as_f64()
+    {
+        let up = crate::personal_proxyfb::engine_apply().await;
+        let _ = unlock_epoch(epoch);
+        if up["ok"].as_bool() == Some(true) {
+            let _ = remember_result(up);
+            url = upstream_url();
+        }
+    }
     if mode == "PROXY" && url.is_none() {
         return Ok(serde_json::json!({ "ok": false, "message": "connecting…" }));
     }
@@ -1584,7 +1701,6 @@ pub async fn check_ip() -> Result<Value, String> {
     } else {
         ip
     };
-    let active_rotation = is_rotating() || st().lock().ok().is_some_and(|g| g.locked);
     if ip.is_none()
         && mode == "WARP"
         && warp_down
@@ -1877,6 +1993,23 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
             forever_pause(cancel_at).await;
             if rotation_cancelled(cancel_at) {
                 continue;
+            }
+        }
+        if net["reused"].as_bool() == Some(true) {
+            let wait_s = net["nextChangeSecs"].as_u64().unwrap_or(5).clamp(2, 20);
+            let old_s = net["ip"].as_str().map(ToOwned::to_owned);
+            emit_rotate_progress(
+                tries,
+                budget,
+                forever,
+                format!(
+                    "ProxyFB cooldown — keeping old proxy, retrying in {wait_s}s ({})…",
+                    attempt_label(next_try, budget, forever)
+                ),
+                old_s,
+            );
+            if cancellable_sleep(Duration::from_secs(wait_s), Some(cancel_at)).await {
+                return Ok(stopped_value(load_saved().mode));
             }
         }
         if route_is_spent(fails, limit_streak, load_saved().auto_route) {
@@ -2643,7 +2776,16 @@ mod tests {
             let rec = super::RecoveryGuard::enter();
             assert!(super::is_rotating());
             assert!(super::is_recovering());
-            super::emit_rotate_progress(3, 15, false, "Testing — attempt 3/15".into(), None);
+            assert_eq!(super::attempt_label(3, 15, false), "attempt 3/15");
+            super::emit_status_event(super::StatusEvent {
+                rotating: true,
+                recovering: None,
+                attempt: Some(3),
+                budget: Some(15),
+                forever: false,
+                message: String::new(),
+                ip: None,
+            });
             rec.finish();
             assert!(!super::is_recovering());
         }
@@ -2653,5 +2795,19 @@ mod tests {
         assert_eq!(last.attempt, Some(3));
         assert_eq!(last.budget, Some(15));
         assert_eq!(last.recovering, Some(true));
+    }
+
+    #[test]
+    fn egress_epoch_bumps_write_distinct_tokens() {
+        let dir = std::env::temp_dir().join(format!("opencode-egress-epoch-test-{}", std::process::id()));
+        let file = dir.join("egress-epoch");
+        let _ = std::fs::remove_dir_all(&dir);
+        super::write_egress_epoch(&file);
+        let first = std::fs::read_to_string(&file).expect("first epoch written");
+        super::write_egress_epoch(&file);
+        let second = std::fs::read_to_string(&file).expect("second epoch written");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!first.is_empty());
+        assert_ne!(first, second);
     }
 }

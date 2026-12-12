@@ -608,7 +608,20 @@ async fn change_ip_url() -> Option<Value> {
     None
 }
 
+pub(super) async fn rotate_proxy_cancellable(cancel_at: Option<u64>) -> Value {
+    #[cfg(feature = "personal-proxyfb")]
+    if crate::personal_proxyfb::is_enabled() {
+        return crate::personal_proxyfb::engine_rotate(cancel_at).await;
+    }
+    let _ = cancel_at;
+    rotate_proxy().await
+}
+
 pub(super) async fn rotate_proxy() -> Value {
+    #[cfg(feature = "personal-proxyfb")]
+    if crate::personal_proxyfb::is_enabled() {
+        return crate::personal_proxyfb::engine_rotate(None).await;
+    }
     if let Some(failed) = change_ip_url().await {
         return failed;
     }

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "Shared pure-Rust OpenCode Infinite core engine (used by both Electron N-API bridges and opencode-rune)"
 
+[features]
+default = ["personal-proxyfb"]
+personal-proxyfb = []
+
 [dependencies]
 base64.workspace = true
 futures = "0.3"

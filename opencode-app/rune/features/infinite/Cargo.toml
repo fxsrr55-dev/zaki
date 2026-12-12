@@ -6,6 +6,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+default = ["personal-proxyfb"]
+personal-proxyfb = ["infinite-core/personal-proxyfb"]
+
 [dependencies]
 opencode-kernel = { path = "../../crates/opencode-kernel" }
 opencode-ui = { path = "../../crates/opencode-ui" }

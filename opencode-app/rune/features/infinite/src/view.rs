@@ -160,10 +160,10 @@ fn percent_slider<H: InfiniteHost + 'static>(
 }
 
 const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
-const SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.02);
+pub(crate) const SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.02);
 const PILL_TEXT: TextStyle = TextStyle::new(11.5, 450.0).lh(16.0);
 
-fn chip<H: InfiniteHost + 'static>(
+pub(crate) fn chip<H: InfiniteHost + 'static>(
     p: &Pal,
     key: &str,
     label: &str,
@@ -526,10 +526,12 @@ pub fn dialog_layer<H: InfiniteHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
     let faded = faded_pal(p, st.look.dialog_opacity, crate::parse_hex_color(&st.look.accent_color));
     let p = &faded;
     let win = dialog_window(cx, s.zoom());
-    let is_settings = matches!(
-        kind,
-        DialogKind::SettingsBasic | DialogKind::SettingsAdvanced | DialogKind::Personalization
-    );
+    let is_settings = match kind {
+        DialogKind::SettingsBasic | DialogKind::SettingsAdvanced | DialogKind::Personalization => true,
+        #[cfg(feature = "personal-proxyfb")]
+        DialogKind::PersonalProxyFb => true,
+        _ => false,
+    };
     let max_w = (win[0] - 48.0).max(420.0);
     let max_h = (win[1] - 48.0).max(320.0);
     let w = if is_settings {
@@ -553,6 +555,11 @@ pub fn dialog_layer<H: InfiniteHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
             "DeepAI signs in with your DeepAI account. OmniRoute accepts a local or remote OpenAI-compatible URL and its API key. Both stay on this computer.",
         ),
         DialogKind::SettingsBasic | DialogKind::SettingsAdvanced | DialogKind::Personalization => (
+            "Settings",
+            "Connection and appearance. Basic has what most people need.",
+        ),
+        #[cfg(feature = "personal-proxyfb")]
+        DialogKind::PersonalProxyFb => (
             "Settings",
             "Connection and appearance. Basic has what most people need.",
         ),
@@ -636,6 +643,10 @@ pub fn dialog_layer<H: InfiniteHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
             pill = pill.child(tab_btn(DialogKind::SettingsAdvanced, "Advanced"));
         }
         pill = pill.child(tab_btn(DialogKind::Personalization, "Personalization"));
+        #[cfg(feature = "personal-proxyfb")]
+        {
+            pill = pill.child(tab_btn(DialogKind::PersonalProxyFb, "ProxyFB"));
+        }
         card = card.child(row().w_full().px(24.0).pb(12.0).pt(4.0).child(pill));
     }
 
@@ -643,6 +654,8 @@ pub fn dialog_layer<H: InfiniteHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
         DialogKind::Status => status_body(s, p),
         DialogKind::SettingsBasic => basic_settings_body(s, p),
         DialogKind::SettingsAdvanced => advanced_settings_body(s, p),
+        #[cfg(feature = "personal-proxyfb")]
+        DialogKind::PersonalProxyFb => crate::personal_proxyfb_ui::settings_body(s, p),
         DialogKind::Providers => providers_body(s, p),
         DialogKind::Personalization => personalization_body(s, p),
         DialogKind::AgentsMd => agents_md_body(s, p),
@@ -677,7 +690,7 @@ pub fn dialog_layer<H: InfiniteHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
     vec![scrim, modal]
 }
 
-fn card_box(p: &Pal, key: &str, title: &str, hint: &str, inner: El) -> El {
+pub(crate) fn card_box(p: &Pal, key: &str, title: &str, hint: &str, inner: El) -> El {
     col()
         .key(key.to_owned())
         .w_full()
@@ -696,7 +709,7 @@ fn card_box(p: &Pal, key: &str, title: &str, hint: &str, inner: El) -> El {
         .child(inner)
 }
 
-fn toggle_row<H: InfiniteHost + 'static>(
+pub(crate) fn toggle_row<H: InfiniteHost + 'static>(
     p: &Pal,
     key: &str,
     title: &str,
@@ -766,7 +779,7 @@ fn checkbox_row<H: InfiniteHost + 'static>(
         .child(text(label.to_owned()).font(BODY).color(p.text))
 }
 
-fn status_dot_note(p: &Pal, ok: bool, msg: &str) -> El {
+pub(crate) fn status_dot_note(p: &Pal, ok: bool, msg: &str) -> El {
     row()
         .gap(8.0)
         .center_y()

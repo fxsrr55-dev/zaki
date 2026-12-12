@@ -8,6 +8,8 @@ pub mod deepai_machine;
 pub mod dictate;
 pub mod engine;
 pub mod host;
+#[cfg(feature = "personal-proxyfb")]
+pub mod personal_proxyfb;
 pub mod agents_md;
 pub mod install;
 pub mod js_shim;

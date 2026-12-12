@@ -3,6 +3,8 @@
 //! Wraps `infinite-core` and `infinite-tokens` so Rune desktop shares the exact same core proxy,
 //! IP rotation, provider setup, and persistent token counter logic as Electron.
 
+#[cfg(all(feature = "personal-proxyfb", not(target_arch = "wasm32")))]
+pub mod personal_proxyfb_ui;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod view;
 #[cfg(not(target_arch = "wasm32"))]
@@ -84,6 +86,8 @@ pub enum DialogKind {
     Status,
     SettingsBasic,
     SettingsAdvanced,
+    #[cfg(feature = "personal-proxyfb")]
+    PersonalProxyFb,
     #[allow(dead_code)]
     Providers,
     Personalization,
@@ -235,6 +239,8 @@ pub struct InfiniteState {
     pub agents_md_content: TextEdit,
     pub agents_md_name: TextEdit,
     pub agents_md_note: Option<(bool, String)>,
+    #[cfg(feature = "personal-proxyfb")]
+    pub proxyfb: personal_proxyfb_ui::ProxyFbUiState,
     tx: mpsc::Sender<worker::WorkerMsg>,
     rx: mpsc::Receiver<worker::WorkerMsg>,
 }
@@ -322,6 +328,8 @@ impl Default for InfiniteState {
             agents_md_content: TextEdit::new(""),
             agents_md_name: TextEdit::new(""),
             agents_md_note: None,
+            #[cfg(feature = "personal-proxyfb")]
+            proxyfb: personal_proxyfb_ui::ProxyFbUiState::default(),
             tx,
             rx,
         }
@@ -404,6 +412,8 @@ pub fn boot(
     st.bg_cache = Some(Arc::new(rune::ImageCache::new(cache_waker)));
     st.busy = true;
     st.status_message = "Preparing connection…".into();
+    #[cfg(feature = "personal-proxyfb")]
+    st.proxyfb.load_from_disk();
     worker::spawn_boot(st.tx.clone(), waker, sidecar_fn, restart_fn);
 }
 
@@ -732,6 +742,11 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 }
             }
         }
+    }
+
+    #[cfg(feature = "personal-proxyfb")]
+    {
+        changed |= personal_proxyfb_ui::poll(host);
     }
 
     if let Some((url, pass)) = host.sidecar_endpoint() {

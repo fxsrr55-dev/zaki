@@ -915,6 +915,20 @@ async fn hunt_chain(
         if let Some(ref addr) = ip
             && (before.as_deref() == Some(addr.as_str()) || is_burned(addr))
         {
+            if net["reused"].as_bool() == Some(true) {
+                let wait_s = net["nextChangeSecs"].as_u64().unwrap_or(8).clamp(3, 20);
+                emit_rotate_progress(
+                    tries,
+                    max,
+                    forever,
+                    format!("ProxyFB cooldown — keeping old proxy {addr}, retrying in {wait_s}s…"),
+                    Some(addr.clone()),
+                );
+                if cancellable_sleep(Duration::from_secs(wait_s), Some(cancel_at)).await {
+                    let _ = auto_status("auto-rotate stopped by user.".into(), Some(true), time_str);
+                    return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
+                }
+            }
             continue;
         }
         if load_saved().fast && force_probe != Some(true) {
