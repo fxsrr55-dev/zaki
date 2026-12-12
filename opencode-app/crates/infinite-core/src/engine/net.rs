@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 const GATE_WAIT_MS: u64 = 75_000;
+/// Enough for any CONNECT head the gate has to read; a peer that sends more before ending its
+/// headers is dropped instead of buffered forever.
+const GATE_HEAD_MAX: usize = 64 * 1024;
 const TOR_HOLD_MS: u64 = 60_000;
 
 pub(super) fn on_path(name: &str) -> String {
@@ -231,17 +234,55 @@ pub(super) fn spawn_proxy_gate(listen: u16) {
     });
 }
 
+/// Reads a client's request head: everything up to and including the blank line, plus whatever
+/// arrived in the same read after it (the first tunnel payload).
+///
+/// One `read` is not enough. A CONNECT whose headers span more than one segment left the tail in the
+/// socket: the partial head went upstream without its `Proxy-Authorization` (no `\r\n\r\n` to insert
+/// before), and the rest was piped as tunnel payload once the proxy answered, so the proxy read
+/// leftover header text as the first bytes of the stream. The bound is generous and finite, so a peer
+/// that never ends its headers is dropped instead of buffered forever.
+fn read_request_head(client: &mut TcpStream, max: usize) -> Option<Vec<u8>> {
+    let mut head = Vec::with_capacity(8192);
+    let mut chunk = [0u8; 8192];
+    let mut scanned = 0usize;
+    loop {
+        let n = client.read(&mut chunk).ok()?;
+        if n == 0 {
+            return None;
+        }
+        head.extend_from_slice(&chunk[..n]);
+        // Only the bytes that are new can hold the boundary; `windows` from the start each time would
+        // rescan the whole buffer for every segment. Everything read is kept: a segment that ends the
+        // head usually carries the first tunnel payload after it.
+        if find_head_end(&head, scanned).is_some() {
+            return Some(head);
+        }
+        scanned = head.len().saturating_sub(3);
+        if head.len() >= max {
+            return None;
+        }
+    }
+}
+
+/// Index just past the blank line that ends a request head, searching from `from`.
+fn find_head_end(buf: &[u8], from: usize) -> Option<usize> {
+    let start = from.min(buf.len().saturating_sub(3));
+    buf.get(start..)?
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| start + i + 4)
+}
+
 fn handle_gate_client(mut client: TcpStream) {
     let _ = client.set_read_timeout(Some(Duration::from_secs(10)));
-    let mut head = [0u8; 8192];
-    let Ok(n) = client.read(&mut head) else {
+    // The whole head, not one read: a split CONNECT was forwarded without its Proxy-Authorization
+    // and its tail ended up as tunnel payload (see `read_request_head`).
+    let Some(head) = read_request_head(&mut client, GATE_HEAD_MAX) else {
         return;
     };
-    if n == 0 {
-        return;
-    }
     let _ = client.set_read_timeout(None);
-    let req_head = &head[..n];
+    let req_head = head.as_slice();
     // Only a CONNECT is safe to replay: nothing reached the site yet. A plain http:// request goes
     // out once, since a retry could send a POST twice or swallow the site's own 5xx.
     let is_connect = req_head.starts_with(b"CONNECT ");
@@ -693,7 +734,43 @@ pub(super) fn ensure_proxy_gate_for_mode(mode: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{direct_target, own_proxy, parse_ipify, socks_addr, spawn_proxy_gate, with_proxy_auth};
+    use super::{
+        direct_target, find_head_end, own_proxy, parse_ipify, read_request_head, socks_addr, spawn_proxy_gate,
+        with_proxy_auth,
+    };
+
+    #[test]
+    fn the_request_head_is_found_across_segments() {
+        let connect = b"CONNECT a:1 HTTP/1.1\r\n\r\npayload";
+        let head = b"CONNECT a:1 HTTP/1.1\r\n\r\n".len();
+        // Bytes before the boundary are never re-scanned from a stale offset.
+        assert_eq!(find_head_end(connect, 0), Some(head));
+        assert_eq!(find_head_end(b"abc\r\n\r\n", 3), Some(7));
+        assert_eq!(find_head_end(b"\r\n\r\n", 0), Some(4));
+        assert_eq!(find_head_end(b"CONNECT a:1 HTTP/1.1\r", 0), None);
+        assert_eq!(find_head_end(b"CONNECT a:1 HTTP/1.1\r\n\r", 4), None);
+        assert_eq!(find_head_end(b"payload", 9), None);
+    }
+
+    #[test]
+    fn a_head_split_over_two_reads_is_reassembled() {
+        use std::io::Write;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut sender = std::net::TcpStream::connect(addr).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        // The opening line lands alone, so the first read the gate does cannot see the blank line.
+        sender.write_all(b"CONNECT example.test:443 HTTP/1.1\r\n").unwrap();
+        sender.flush().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        sender.write_all(b"Host: example.test\r\n\r\nTUNNEL").unwrap();
+        sender.flush().unwrap();
+        let head = read_request_head(&mut server, 64 * 1024).unwrap();
+        assert_eq!(
+            head,
+            b"CONNECT example.test:443 HTTP/1.1\r\nHost: example.test\r\n\r\nTUNNEL".to_vec()
+        );
+    }
 
     #[test]
     fn proxy_auth_lands_before_the_end_of_the_head_even_when_it_is_not_utf8() {
