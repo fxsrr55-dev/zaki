@@ -13,12 +13,6 @@ import { SessionEvent } from "../event.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 
-// OpenCode Infinite: with Auto-rotate on, the desktop app starts the service with this variable and changes the exit IP
-// as soon as it sees a retry scheduled for the free allowance. The step then waits and resends on the new IP instead
-// of failing, so the chat needs no "continue". Without the variable the free limit ends the step as before.
-const freeRetry = process.env.OPENCODE_INFINITE_FREE_RETRY === "1"
-const FREE_RETRY_DELAY_MS = 1_500
-
 // OpenCode Infinite: opt-in free-limit fallback. `OPENCODE_INFINITE_FREE_FALLBACK=<providerID>/<modelID>`
 // (for example `deepseek/deepseek-chat`): when the free allowance runs out, the step retries once on that
 // provider/model instead of ending, so the chat continues without an IP rotation. The named model must be
@@ -40,7 +34,8 @@ export const freeFallbackModel = (spec: string, current: Model.Ref): Model.Ref |
 export const isFreeLimit = (error: AIError) =>
   error.reason._tag === "QuotaExceeded" && error.reason.body?.includes("FreeUsageLimitError") === true
 
-export const isRetryable = (error: AIError) => error.isRetryable || (freeRetry && isFreeLimit(error))
+export const isRetryable = (error: AIError) =>
+  error.reason._tag !== "QuotaExceeded" && error.isRetryable
 interface Input {
   readonly cause: AIError
   readonly error: SessionError.Error
@@ -71,6 +66,10 @@ export const policy = (sessionID: SessionSchema.ID, fallbackSpec: string = freeF
           : isFreeLimit(input.cause)
             ? freeFallbackModel(fallbackSpec, input.model)
             : undefined
+        // An exhausted quota is never retried on the same model — waiting or resending cannot fix
+        // it, and the engine's IP rotation owns that path. The fallback above is the one exception:
+        // it goes to a different provider, so it is not a same-model retry.
+        if (input.cause.reason._tag === "QuotaExceeded" && !fallback) return { retry: false as const }
         const next = yield* decide(input)
         if (!next && !fallback) return { retry: false as const }
         const event: PluginHooks.Domains["session"]["retry"] = {
@@ -92,14 +91,10 @@ export const policy = (sessionID: SessionSchema.ID, fallbackSpec: string = freeF
             ? Math.ceil(event.decision.delay)
             : (next?.delay ?? 0)
         if (fallback) fallbackUsed = true
-        // The desktop app holds the resend at its local proxy until the new IP is up, so the free limit needs no
-        // growing back-off: a short fixed wait lets the IP change start first, then the resend goes out on it.
-        // A fallback resend goes to a different provider, so it needs no wait at all.
-        const delay = fallback ? normalized : freeRetry && isFreeLimit(input.cause) ? FREE_RETRY_DELAY_MS : normalized
         return {
           retry: true as const,
           attempt: next?.attempt ?? 2,
-          delay,
+          delay: normalized,
           ...(fallback ? { model: fallback } : {}),
         }
       })
