@@ -556,8 +556,12 @@ pub(self) fn remember_result(res: Value) -> Value {
         && let Some(ip) = res["ip"].as_str().filter(|s| !s.is_empty())
     {
         let prev = st().lock().ok().and_then(|g| g.known.get(&mode).cloned());
+        // Moving off an address is not evidence that it is spent, and this wraps every connect path:
+        // Warp, Tor, Psiphon, Lantern, URnetwork, the proxy lists and every reconnect. Burning the
+        // address it left filled `burned` (200 entries, forgotten only 24 h after the first one) with
+        // healthy exits until rotation could no longer accept any of them and Auto answered "no
+        // working IP" with a fine connection — an empty list after a reinstall "fixed" it.
         if prev.as_deref() != Some(ip) {
-            burn_ip(prev.as_deref());
             drop_gate_tunnels();
         }
         if let Ok(mut g) = st().lock() {
@@ -1561,9 +1565,29 @@ pub async fn check_ip() -> Result<Value, String> {
         return Ok(serde_json::json!({ "ok": false, "message": "connecting…" }));
     }
     let ip = net::exit_ip(url.as_deref(), "10", 20_000).await;
+    // A tunnel that is up keeps its own rule: a health check never reconfigures it. Tor, Psiphon and
+    // Lantern above already restart only a core that is gone, and WARP was the one that did not —
+    // it reconnected from here whenever the probe failed, which hands out a new address and breaks a
+    // session that was counting on the old one, every 15 s if the upstream was flaky.
+    let warp_down = st()
+        .lock()
+        .map(|g| {
+            let port = if g.warp_tunnel { WARP_DIRECT_PORT } else { WARP_PORT };
+            !local_listening(port)
+        })
+        .unwrap_or(false);
+    // With the tunnel still up, a failed probe is retried before it is reported as "not
+    // connected": roaming between access points or a laptop waking up drops one curl, and a red bar
+    // sends the person to Fix connection for a tunnel that never went down.
+    let ip = if ip.is_none() && !warp_down && mode == "WARP" {
+        net::exit_ip(url.as_deref(), "10", 8_000).await
+    } else {
+        ip
+    };
     let active_rotation = is_rotating() || st().lock().ok().is_some_and(|g| g.locked);
     if ip.is_none()
         && mode == "WARP"
+        && warp_down
         && !active_rotation
         && let Ok(epoch_val) = lock(None, None)
         && let Some(epoch) = epoch_val.as_f64()
@@ -2194,7 +2218,13 @@ pub fn limit_session(block: String) -> Result<Value, String> {
         return Ok(js::undefined());
     };
     let t = ev["type"].as_str().unwrap_or("");
-    if t != "session.step.failed" && t != "session.error" {
+    // `session.step.failed` is the failure of a step that was already streaming, and
+    // `session.execution.failed` is the failure of the whole drain. A failure that happens before any
+    // step exists — a compaction that cannot run, the model refused before the first token — only
+    // ever produces the second one, and the two carry the same shape (`sessionID` plus `error.type`).
+    // Without it, a chat that hit the free limit while compacting looked exactly like a chat with no
+    // limit at all: Auto never rotated for it, while a fresh chat (limit inside a step) rotated fine.
+    if t != "session.step.failed" && t != "session.execution.failed" && t != "session.error" {
         return Ok(js::undefined());
     }
     let body = if ev.get("data").is_some_and(|v| !v.is_null()) {
@@ -2489,6 +2519,21 @@ mod tests {
         assert!(!cut_after(cut));
         // A click after the None is not undone by it.
         assert!(!cut_after(next_switch_ticket()));
+    }
+
+    #[test]
+    fn a_limit_that_fails_the_drain_is_still_a_limit() {
+        // A failure that happens before a step exists (a compaction that cannot run) only produces
+        // session.execution.failed. Auto-rotate has to see it too, or that chat never rotates while
+        // a fresh one, whose limit lands inside a step, rotates fine.
+        let drain = r#"data: {"type":"session.execution.failed","data":{"sessionID":"ses_drain_limit","error":{"type":"provider.free-limit","message":"Free usage limit reached."}}}"#;
+        assert_eq!(limit_session(drain.into()).unwrap(), "ses_drain_limit");
+        // The same event carrying any other error is not a reason to rotate.
+        let other = r#"data: {"type":"session.execution.failed","data":{"sessionID":"ses_drain_limit","error":{"type":"provider.transport","message":"x"}}}"#;
+        assert_eq!(
+            limit_session(other.into()).unwrap(),
+            crate::js_shim::undefined()
+        );
     }
 
     #[test]
