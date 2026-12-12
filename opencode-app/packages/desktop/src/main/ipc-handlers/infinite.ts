@@ -195,11 +195,17 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
               )
             : []
           const sent = resumed.filter(Boolean).length + retried.filter(Boolean).length
-          console.info(`[auto-rotate] ${chats.length} chat(s) resumed in ${seconds}s (${sent} resumed)`)
+          // A rejection and a refusal look alike, so whichever chats still did not come back are
+          // named: the old message said only "0 of 1 chat(s) resumed", with nothing to act on.
+          const still = missed.filter((_, index) => !retried[index])
+          console.info(
+            `[auto-rotate] ${chats.length} chat(s) resumed in ${seconds}s (${sent} resumed)${still.length ? `, not resumed: ${still.join(", ")}` : ""}`,
+          )
+          const reason = still.length ? ` (not resumed: ${still.join(", ")})` : ""
           autoStatus(
             sent === chats.length
               ? `new IP ${net.ip ?? ""} in ${seconds}s, ${sent} chat(s) resumed`
-              : `new IP ${net.ip ?? ""} in ${seconds}s, ${sent} of ${chats.length} chat(s) resumed`,
+              : `new IP ${net.ip ?? ""} in ${seconds}s, ${sent} of ${chats.length} chat(s) resumed${reason}`,
             true,
           )
           return net
@@ -209,6 +215,13 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
 
     // Failed hunts in a row. The chats stay waiting and are retried a little later, then reported for the user.
     let failedHunts = 0
+    // One retry at a time. Stop has to be able to drop it: a 60 s timer left running started a fresh
+    // rotation right after a person pressed Stop on the failing one.
+    let retryTimer: ReturnType<typeof setTimeout> | undefined
+    const clearRetry = () => {
+      if (retryTimer) clearTimeout(retryTimer)
+      retryTimer = undefined
+    }
     const trigger = startWatch((sessionID) =>
       void runFork(
         limitFlow(sessionID).pipe(
@@ -220,12 +233,11 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
                 if (pending.size) trigger("chats waiting")
                 return
               }
-              if ((net as { stopped?: boolean }).stopped) {
+              // Nothing is waiting any more: the person stopped, or the previous round reported them.
+              if (!pending.size) {
                 failedHunts = 0
-                pending.clear()
                 return
               }
-              if (!pending.size) return
               // Another rotation held the lock: nothing failed and the chats are still held, so this
               // must not spend one of the three tries or tell the person the IP hunt gave up.
               if (net.busy) {
@@ -236,7 +248,11 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
               if (failedHunts < 3) {
                 failedHunts++
                 autoStatus(`no working IP (${net.message}), retrying in 60 s (${failedHunts}/3)`)
-                setTimeout(() => trigger("retry after a failed IP"), 60_000)
+                clearRetry()
+                retryTimer = setTimeout(() => {
+                  retryTimer = undefined
+                  trigger("retry after a failed IP")
+                }, 60_000)
                 return
               }
               failedHunts = 0
@@ -306,6 +322,11 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
       InfiniteStop: () =>
         Effect.gen(function* () {
           pending.clear()
+          // Both retries go: the watch's own (2 s / 3 s / 3 min) and this file's 60 s one. Left
+          // running, either started a new rotation after the person pressed Stop.
+          trigger.cancel()
+          clearRetry()
+          failedHunts = 0
           const fiber = active
           active = undefined
           // Frees the lock now instead of waiting for the native call to settle. Safe: forceUnlock bumps the lock
