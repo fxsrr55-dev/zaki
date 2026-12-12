@@ -536,8 +536,11 @@ warp_svc_ensure(){
 warp_up(){
   command -v warp-cli >/dev/null || { log 'warp-cli missing'; return 1; }
   warp_svc_ensure || { log 'warp-svc is not running and could not be started (sudo)'; return 1; }
-  warp_wc registration show >/dev/null 2>&1 || warp_wc registration new
-  warp_wc mode proxy; warp_wc proxy port "$PROXY_PORT"; warp_wc connect
+  PROXY_URL=""
+  warp_wc registration show >/dev/null 2>&1 || warp_wc registration new || { log 'WARP registration failed'; return 1; }
+  warp_wc mode proxy || { log 'WARP proxy mode failed'; return 1; }
+  warp_wc proxy port "$PROXY_PORT" || { log 'WARP proxy port failed'; return 1; }
+  warp_wc connect || { log 'WARP connect failed'; return 1; }
   local i; for i in $(seq 1 "$WARP_WAIT"); do
     { warp-cli --accept-tos status 2>/dev/null || sudo -n warp-cli --accept-tos status 2>/dev/null; } | grep -q 'Connected' && break
     sleep 1
@@ -546,11 +549,12 @@ warp_up(){
   # Connected and answering the trace is not enough: the gateway has to complete TLS through the same proxy, or the
   # chat dies on "SSL handshake failed ... net_error -202" seconds later.
   PROXY_URL="http://127.0.0.1:$PROXY_PORT"
-  gateway_ok
+  gateway_ok || { PROXY_URL=""; return 1; }
 }
 warp_rotate(){
   command -v warp-cli >/dev/null || return 1
-  warp_wc registration delete; warp_wc registration new || return 1
+  warp_wc registration delete || return 1
+  warp_wc registration new || return 1
   warp_up
 }
 
