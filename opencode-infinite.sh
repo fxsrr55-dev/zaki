@@ -536,8 +536,11 @@ warp_svc_ensure(){
 warp_up(){
   command -v warp-cli >/dev/null || { log 'warp-cli missing'; return 1; }
   warp_svc_ensure || { log 'warp-svc is not running and could not be started (sudo)'; return 1; }
-  warp_wc registration show >/dev/null 2>&1 || warp_wc registration new
-  warp_wc mode proxy; warp_wc proxy port "$PROXY_PORT"; warp_wc connect
+  PROXY_URL=""
+  warp_wc registration show >/dev/null 2>&1 || warp_wc registration new || { log 'WARP registration failed'; return 1; }
+  warp_wc mode proxy || { log 'WARP proxy mode failed'; return 1; }
+  warp_wc proxy port "$PROXY_PORT" || { log 'WARP proxy port failed'; return 1; }
+  warp_wc connect || { log 'WARP connect failed'; return 1; }
   local i; for i in $(seq 1 "$WARP_WAIT"); do
     { warp-cli --accept-tos status 2>/dev/null || sudo -n warp-cli --accept-tos status 2>/dev/null; } | grep -q 'Connected' && break
     sleep 1
@@ -546,11 +549,12 @@ warp_up(){
   # Connected and answering the trace is not enough: the gateway has to complete TLS through the same proxy, or the
   # chat dies on "SSL handshake failed ... net_error -202" seconds later.
   PROXY_URL="http://127.0.0.1:$PROXY_PORT"
-  gateway_ok
+  gateway_ok || { PROXY_URL=""; return 1; }
 }
 warp_rotate(){
   command -v warp-cli >/dev/null || return 1
-  warp_wc registration delete; warp_wc registration new || return 1
+  warp_wc registration delete || return 1
+  warp_wc registration new || return 1
   warp_up
 }
 
@@ -603,17 +607,25 @@ tor_rotate(){ tor_stop; port_wait "$TOR_SOCKS_PORT" down 5; tor_start && tor_che
 
 # ---------------------------------------------------------------- egress: PROXY list
 proxy_pick(){ # the list is a URL or a local file, any format: every ip:port in it is a candidate
-  local raw list p code tries=0
-  if [ -f "$PROXY_LIST_URL" ]; then raw=$(cat "$PROXY_LIST_URL"); else raw=$(curl -s -m 20 "$PROXY_LIST_URL"); fi
+  local raw list p code tries=0 remaining deadline=$((SECONDS + 60))
+  if [ -f "$PROXY_LIST_URL" ]; then
+    raw=$(head -c 1048576 "$PROXY_LIST_URL")
+  else
+    raw=$(curl -fsS -m 20 --max-filesize 1048576 "$PROXY_LIST_URL" | head -c 1048576)
+  fi
   if [ "$PROXY_LIST_MIN_BYTES" -gt 0 ] && [ "$(printf '%s' "$raw" | wc -c)" -lt "$PROXY_LIST_MIN_BYTES" ]; then log 'proxy list smaller than PROXY_LIST_MIN_BYTES'; return 1; fi
   list=$(printf '%s' "$raw" | grep -oE '[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}:[0-9]{2,5}' | sort -u | shuf | head -n 200)
   [ -n "$list" ] || { log 'proxy list empty'; return 1; }
   while IFS= read -r p; do
     tries=$(( tries + 1 )); [ "$tries" -gt "$PROXY_TRY_MAX" ] && break
-    curl -s -m "$PROXY_PROBE_TIMEOUT" -x "http://$p" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || continue
+    remaining=$((deadline - SECONDS)); [ "$remaining" -gt 0 ] || break
+    [ "$remaining" -gt "$PROXY_PROBE_TIMEOUT" ] && remaining=$PROXY_PROBE_TIMEOUT
+    curl -s -m "$remaining" -x "http://$p" https://www.cloudflare.com/cdn-cgi/trace 2>/dev/null | grep -q '^ip=' || continue
     if [ "$PROXY_API_CHECK" = 1 ]; then
-      code=$(curl -s -o /dev/null -w '%{http_code}' -m "$PROXY_PROBE_TIMEOUT" -x "http://$p" "$PROXY_API_CHECK_URL")
-      [ "$code" = 000 ] && continue
+      remaining=$((deadline - SECONDS)); [ "$remaining" -gt 0 ] || break
+      [ "$remaining" -gt "$PROXY_PROBE_TIMEOUT" ] && remaining=$PROXY_PROBE_TIMEOUT
+      code=$(curl -s -o /dev/null -w '%{http_code}' -m "$remaining" -x "http://$p" "$PROXY_API_CHECK_URL") || continue
+      case "$code" in 2*|3*|401|403|404) ;; *) continue;; esac
     fi
     PROXY_URL="http://$p"; return 0
   done <<< "$list"
