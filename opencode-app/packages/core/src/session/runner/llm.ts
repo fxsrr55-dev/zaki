@@ -289,12 +289,16 @@ const layer = Layer.effect(
       let recoverSignature = true
       let recoverContinuation = true
       let retryAttempt: number | undefined
+      // Set by a free-limit fallback decision; the reloads below stay on it until this step ends.
+      let fallbackModel: SessionContext.Loaded["model"]["ref"] | undefined
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const loaded =
           initial ??
           (yield* prepareContext(sessionID).pipe(
-            Effect.flatMap(retryAttempt === undefined ? loadContext : context.load),
+            Effect.flatMap(
+              retryAttempt === undefined ? loadContext : (selected) => context.load(selected, fallbackModel),
+            ),
           ))
         initial = undefined
         const estimate = SessionCompaction.estimatePrompt(loaded)
@@ -420,6 +424,7 @@ const layer = Layer.effect(
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
             retryAttempt = outcome.decision.attempt
+            if (outcome.decision.model) fallbackModel = outcome.decision.model
             yield* retry
               .wait({
                 decision: outcome.decision,

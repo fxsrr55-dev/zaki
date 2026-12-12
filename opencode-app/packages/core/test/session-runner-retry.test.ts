@@ -40,6 +40,12 @@ const certificate = new AIError({
     code: "DEPTH_ZERO_SELF_SIGNED_CERT",
   }),
 })
+const freeLimit = new AIError({
+  reason: new AIError.QuotaExceeded({
+    message: "Free usage limit exceeded",
+    body: "FreeUsageLimitError: daily allowance exhausted",
+  }),
+})
 
 const input = (cause: AIError) => ({
   cause,
@@ -106,6 +112,36 @@ describe("SessionRunnerRetry.policy", () => {
     }),
   )
 
+  it.effect("retries a free-limit failure once on the fallback model, then stops", () =>
+    Effect.gen(function* () {
+      const policy = yield* SessionRunnerRetry.policy(
+        SessionSchema.ID.make("ses_retry"),
+        "deepseek/deepseek-chat",
+      )
+      const first = yield* policy(input(freeLimit))
+      expect(first).toEqual({
+        retry: true,
+        attempt: 2,
+        delay: 0,
+        model: Model.Ref.make({
+          providerID: Provider.ID.make("deepseek"),
+          id: Model.ID.make("deepseek-chat"),
+        }),
+      })
+      // The fallback model running out ends the step instead of looping providers.
+      expect((yield* policy(input(freeLimit))).retry).toBe(false)
+    }),
+  )
+
+  it.effect("doesn't fall back without a spec, or when the spec names the current model", () =>
+    Effect.gen(function* () {
+      const off = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"), "")
+      expect((yield* off(input(freeLimit))).retry).toBe(false)
+      const same = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"), "provider/model")
+      expect((yield* same(input(freeLimit))).retry).toBe(false)
+    }),
+  )
+
   it.effect("doesn't spend the general allowance on an unreachable host", () =>
     Effect.gen(function* () {
       const policy = yield* SessionRunnerRetry.policy(SessionSchema.ID.make("ses_retry"))
@@ -115,6 +151,25 @@ describe("SessionRunnerRetry.policy", () => {
       expect(results).toEqual([...Array(10).fill(true), false])
     }),
   )
+})
+
+describe("SessionRunnerRetry.freeFallbackModel", () => {
+  const current = Model.Ref.make({ id: Model.ID.make("model"), providerID: Provider.ID.make("provider") })
+
+  test("parses <providerID>/<modelID>, keeping slashes inside the model id", () => {
+    expect(SessionRunnerRetry.freeFallbackModel("deepseek/deepseek-chat", current)).toEqual(
+      Model.Ref.make({ providerID: Provider.ID.make("deepseek"), id: Model.ID.make("deepseek-chat") }),
+    )
+    expect(SessionRunnerRetry.freeFallbackModel("prov/a/b", current)?.id).toEqual(Model.ID.make("a/b"))
+  })
+
+  test("rejects empty, bare, and same-model specs", () => {
+    expect(SessionRunnerRetry.freeFallbackModel("", current)).toBeUndefined()
+    expect(SessionRunnerRetry.freeFallbackModel("deepseek", current)).toBeUndefined()
+    expect(SessionRunnerRetry.freeFallbackModel("/model", current)).toBeUndefined()
+    expect(SessionRunnerRetry.freeFallbackModel("provider/", current)).toBeUndefined()
+    expect(SessionRunnerRetry.freeFallbackModel("provider/model", current)).toBeUndefined()
+  })
 })
 
 describe("ModelRetry.retryOneShot", () => {
