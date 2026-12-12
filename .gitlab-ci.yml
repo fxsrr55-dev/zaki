@@ -11,6 +11,8 @@ workflow:
       changes:
         - opencode-app/**/*
         - .gitlab-ci.yml
+        - opencode-infinite.sh
+        - OpenCode Infinite.bat
     - when: never
 
 stages:
@@ -55,3 +57,11 @@ typecheck:
     # One tsc at a time: the runner has two cores, and three in parallel are what took the shared
     # runner out of memory (exit 137).
     - bun turbo typecheck:tsc --concurrency=1
+
+launcher-syntax:
+  stage: test
+  image: bash:5
+  tags:
+    - selfhosted
+  script:
+    - bash -n opencode-infinite.sh
