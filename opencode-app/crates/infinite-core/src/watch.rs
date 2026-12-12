@@ -176,6 +176,19 @@ fn wst_lock() -> std::sync::MutexGuard<'static, WatchState> {
     wst().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Takes the next `\n\n`-terminated block out of `buffer` as text.
+///
+/// The decode has to happen per block, not per chunk: a chunk can end in the middle of a multi-byte
+/// character, and `String::from_utf8_lossy` on the chunk replaced that half with U+FFFD. The block
+/// that followed was then invalid JSON, `limit_session` returned nothing for it, and the free limit
+/// was never acted on — silently, since nothing is logged for a block that does not parse.
+fn take_block(buffer: &mut Vec<u8>) -> Option<String> {
+    let idx = buffer.windows(2).position(|w| w == b"\n\n")?;
+    let block = String::from_utf8_lossy(&buffer[..idx]).into_owned();
+    buffer.drain(..idx + 2);
+    Some(block)
+}
+
 /// Spawns background SSE + 15s IP watchdog loops inside the shared Tokio runtime.
 pub fn start_background_watch(
     sidecar_url: Arc<dyn Fn() -> Option<(String, Option<String>)> + Send + Sync>,
@@ -309,12 +322,10 @@ pub fn start_background_watch(
                     {
                         flush_tokens();
                     }
-                    let mut buffer = String::new();
+                    let mut buffer: Vec<u8> = Vec::new();
                     while let Ok(Some(chunk)) = resp.chunk().await {
-                        buffer.push_str(&String::from_utf8_lossy(&chunk));
-                        while let Some(idx) = buffer.find("\n\n") {
-                            let block = buffer[..idx].to_string();
-                            buffer.drain(..idx + 2);
+                        buffer.extend_from_slice(&chunk);
+                        while let Some(block) = take_block(&mut buffer) {
                             if let Ok(Value::String(sid)) = limit_session(block.clone())
                                 && !sid.is_empty()
                             {
@@ -659,7 +670,7 @@ async fn trigger_rotate_async(
 
 #[cfg(test)]
 mod tests {
-    use super::{LIMIT_RETRIES, should_retry};
+    use super::{LIMIT_RETRIES, should_retry, take_block};
     use serde_json::json;
 
     #[test]
@@ -671,5 +682,23 @@ mod tests {
         assert!(!should_retry(&json!({ "ok": false, "superseded": true }), true, 0), "None cut in");
         assert!(!should_retry(&json!({ "ok": false, "stopped": true }), true, 0), "user stopped");
         assert!(should_retry(&serde_json::Value::Null, true, 0), "an error result is retried too");
+    }
+
+    #[test]
+    fn a_chunk_split_inside_a_character_keeps_the_event() {
+        // A chunk can end between the two bytes of `ñ`. Decoding the chunk on its own put U+FFFD
+        // there, the block became invalid JSON and the limit it carried was dropped without a word.
+        let event = "data: {\"t\":\"ñ\"}\n\n".as_bytes();
+        // Ends right after the 0xC3 that opens `ñ`, i.e. between its two bytes.
+        let split = event.iter().position(|b| *b == 0xC3).expect("ñ is there") + 1;
+        let mut buffer = Vec::new();
+
+        buffer.extend_from_slice(&event[..split]);
+        assert!(take_block(&mut buffer).is_none(), "no terminator yet");
+
+        buffer.extend_from_slice(&event[split..]);
+        let block = take_block(&mut buffer).expect("the block is complete now");
+        assert_eq!(block, "data: {\"t\":\"ñ\"}");
+        assert!(take_block(&mut buffer).is_none(), "buffer drained");
     }
 }
