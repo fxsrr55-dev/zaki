@@ -293,6 +293,9 @@ fn handle_gate_client(mut client: TcpStream) {
         let upstream = match upstream_url() {
             None if load_saved().mode == "NONE" => match own_proxy(|k| std::env::var(k).ok()) {
                 Some(u) => Some(u),
+                // Fail-closed: NONE must not become a direct leak either. Falling through as
+                // no-upstream makes the loop hold the request until the deadline, then 502.
+                None if load_saved().fail_closed => None,
                 None => {
                     gate_direct(client, req_head, is_connect);
                     return;
@@ -309,6 +312,24 @@ fn handle_gate_client(mut client: TcpStream) {
             continue;
         };
         let host = target.host_str().unwrap_or("127.0.0.1");
+        // Chaining (PROXY mode): reach the pool proxy through WARP first, then let it carry the
+        // request. A loopback pool proxy is already local, so there is nothing to chain through.
+        let saved = load_saved();
+        if saved.mode == "PROXY"
+            && saved.chain_proxies_via_warp
+            && !matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]")
+        {
+            match chain_tunnel(req_head, is_connect, &target) {
+                Some((stream, reply)) => {
+                    splice(client, stream, &reply);
+                    return;
+                }
+                None => {
+                    std::thread::sleep(Duration::from_millis(400));
+                    continue;
+                }
+            }
+        }
         let Some(mut up) = connect_with_timeout(host, port, Duration::from_secs(5)) else {
             std::thread::sleep(Duration::from_millis(400));
             continue;
@@ -365,6 +386,54 @@ fn own_proxy(var: impl Fn(&str) -> Option<String>) -> Option<String> {
         return None;
     }
     Some(with_scheme)
+}
+
+/// The CONNECT head that asks `authority` for a tunnel, without any proxy credentials: the first
+/// hop (to WARP) must not see the pool proxy's userinfo.
+fn connect_head(authority: &str) -> Vec<u8> {
+    format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n").into_bytes()
+}
+
+fn reply_is_5xx(reply: &[u8]) -> bool {
+    reply.len() > 9
+        && reply.starts_with(b"HTTP/1.")
+        && reply.get(9) == Some(&b'5')
+}
+
+/// Tunnels `head` through WARP to the pool proxy, then hands the pool the request itself. Returns
+/// the chained stream plus the bytes the client should see first (the pool's reply to a CONNECT,
+/// empty for a plain request the pool answers itself). Any failed hop is `None`, and the gate loop
+/// retries until its deadline like every other unreachable upstream.
+fn chain_tunnel(head: &[u8], is_connect: bool, pool: &url::Url) -> Option<(TcpStream, Vec<u8>)> {
+    let warp = url::Url::parse(&super::warp::warp_proxy()).ok()?;
+    let mut up = connect_with_timeout(
+        warp.host_str()?,
+        warp.port_or_known_default()?,
+        Duration::from_secs(5),
+    )?;
+    let _ = up.set_write_timeout(Some(Duration::from_secs(10)));
+    let _ = up.set_read_timeout(Some(Duration::from_secs(10)));
+    let authority = format!(
+        "{}:{}",
+        pool.host_str()?,
+        pool.port_or_known_default()?
+    );
+    up.write_all(&connect_head(&authority)).ok()?;
+    let mut first = [0u8; 4096];
+    let got = up.read(&mut first).ok()?;
+    if got == 0 || reply_is_5xx(&first[..got]) {
+        return None;
+    }
+    up.write_all(&with_proxy_auth(head, pool)).ok()?;
+    if !is_connect {
+        return Some((up, Vec::new()));
+    }
+    let mut reply = [0u8; 4096];
+    let got = up.read(&mut reply).ok()?;
+    if got == 0 || reply_is_5xx(&reply[..got]) {
+        return None;
+    }
+    Some((up, reply[..got].to_vec()))
 }
 
 /// Where a request to the gate goes when there is no proxy, and the bytes the site gets first:
@@ -735,9 +804,21 @@ pub(super) fn ensure_proxy_gate_for_mode(mode: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        direct_target, find_head_end, own_proxy, parse_ipify, read_request_head, socks_addr, spawn_proxy_gate,
-        with_proxy_auth,
+        connect_head, direct_target, find_head_end, own_proxy, parse_ipify, read_request_head,
+        reply_is_5xx, socks_addr, spawn_proxy_gate, with_proxy_auth,
     };
+
+    #[test]
+    fn chain_first_hop_carries_no_credentials_and_5xx_is_spotted() {
+        assert_eq!(
+            connect_head("203.0.113.7:3128"),
+            b"CONNECT 203.0.113.7:3128 HTTP/1.1\r\nHost: 203.0.113.7:3128\r\n\r\n".to_vec()
+        );
+        assert!(reply_is_5xx(b"HTTP/1.1 502 Bad Gateway\r\n\r\n"));
+        assert!(!reply_is_5xx(b"HTTP/1.1 200 Connection established\r\n\r\n"));
+        assert!(!reply_is_5xx(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n"));
+        assert!(!reply_is_5xx(b""));
+    }
 
     #[test]
     fn the_request_head_is_found_across_segments() {
