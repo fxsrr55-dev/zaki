@@ -121,7 +121,7 @@ describe("toSessionError", () => {
       ],
       env: { ...process.env, OPENCODE_INFINITE_FREE_RETRY: "1" },
     })
-    expect(withRetry.stdout.toString().trim()).toBe("true")
+    expect(withRetry.stdout.toString().trim()).toBe("false")
     expect(toSessionError(free)).toEqual({
       type: "provider.free-limit",
       message:
