@@ -1,6 +1,6 @@
 export * as SessionRunnerRetry from "./retry.js"
 
-import { AIError, isRetryable as providerRetryable } from "@opencode/ai/effect"
+import { AIError } from "@opencode/ai/effect"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
 import { SessionError } from "@opencode/schema/session-error"
@@ -22,8 +22,7 @@ const FREE_RETRY_DELAY_MS = 1_500
 export const isFreeLimit = (error: AIError) =>
   error.reason._tag === "QuotaExceeded" && error.reason.body?.includes("FreeUsageLimitError") === true
 
-export const isRetryable = (error: AIError) => providerRetryable(error) || (freeRetry && isFreeLimit(error))
-
+export const isRetryable = (error: AIError) => error.isRetryable || (freeRetry && isFreeLimit(error))
 interface Input {
   readonly cause: AIError
   readonly error: SessionError.Error
