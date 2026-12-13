@@ -76,7 +76,10 @@ export interface Interface {
   /** Selects the Session, agent, instructions, and tools used by subsequent work. */
   readonly select: (sessionID: SessionSchema.ID) => Effect.Effect<Selection, AgentNotFoundError>
   /** Resolves the model and active history for that selection. */
-  readonly load: (selection: Selection) => Effect.Effect<Loaded, SessionRunnerModel.Error>
+  readonly load: (
+    selection: Selection,
+    model?: Model.Ref,
+  ) => Effect.Effect<Loaded, SessionRunnerModel.Error>
   /**
    * Where the stored file of each pasted attachment in `messages` is, while `media_blob` is on. Every request built
    * from the same history names the same files, so the runner, compaction and generate share a cacheable prefix.
@@ -271,8 +274,24 @@ const layer = Layer.effect(
       return SessionBlob.attachmentPaths(blobs, messages)
     })
 
-    const load = Effect.fn("SessionContext.load")(function* (selection: Selection) {
-      const model = yield* resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
+    const load = Effect.fn("SessionContext.load")(function* (selection: Selection, modelOverride?: Model.Ref) {
+      // A free-limit fallback override that is not in the catalog (no credential, provider not
+      // loaded) must not fail the step: degrade to the session model and let the normal
+      // retry/failure path answer for the quota error.
+      const model = yield* (
+        modelOverride === undefined
+          ? resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
+          : resolveModel({ ...selection.session, model: modelOverride }, {
+              kind: "primary",
+              agent: selection.agent.id,
+            }).pipe(
+              Effect.catch((error) =>
+                error._tag === "SessionRunnerModel.ModelUnavailableError"
+                  ? resolveModel(selection.session, { kind: "primary", agent: selection.agent.id })
+                  : Effect.fail(error),
+              ),
+            )
+      )
       const history = yield* SessionHistory.entriesForRunner(
         db,
         selection.session.id,
