@@ -76,10 +76,12 @@ const MODES: [&str; 9] = [
     "LANTERN",
     "URNETWORK",
 ];
-const LISTS: [&str; 3] = [
+const LISTS: [&str; 5] = [
     "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=http&proxy_format=protocolipport&format=text",
     "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
     "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
+    "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/https/data.txt",
+    "https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/https.txt",
 ];
 
 #[derive(Clone, Default)]
@@ -111,6 +113,12 @@ pub(self) struct Saved {
     /// The person picked Auto: the route is the first of `AUTO_ORDER` that works, and a spent route may
     /// move on to the next one. Off after any explicit mode pick.
     auto_route: bool,
+    /// Opt-in fail-closed: when Auto finds no working route, traffic stays blocked instead of falling
+    /// through to a direct connection, and the gate refuses direct egress in NONE mode too.
+    fail_closed: bool,
+    /// Opt-in: tunnel free-list proxies through WARP first (app → WARP → proxy → target), so the
+    /// pool proxy never sees the real address and WARP never sees the final target.
+    chain_proxies_via_warp: bool,
 }
 
 #[derive(Default)]
@@ -308,6 +316,8 @@ pub(self) fn load_saved() -> Saved {
                 _ => "auto".into(),
             },
             warp_stable: raw["warpStable"].as_bool().unwrap_or(false),
+            fail_closed: raw["failClosed"].as_bool().unwrap_or(false),
+            chain_proxies_via_warp: raw["chainProxiesViaWarp"].as_bool().unwrap_or(false),
             rotate_forever: raw["rotateForever"].as_bool().unwrap_or(false),
             auto_resume_goal: raw["autoResumeGoal"].as_bool().unwrap_or(false),
             urn_proxy: raw["urnProxy"].as_str().unwrap_or("").to_string(),
@@ -357,6 +367,8 @@ pub(self) fn save_saved(s: &Saved) {
         "urnProxy": s.urn_proxy,
         "urnClient": s.urn_client,
         "warpStable": s.warp_stable,
+        "failClosed": s.fail_closed,
+        "chainProxiesViaWarp": s.chain_proxies_via_warp,
         "rotateForever": s.rotate_forever,
         "autoResumeGoal": s.auto_resume_goal,
     });
@@ -587,6 +599,8 @@ pub fn get_options() -> Result<Value, String> {
         "burned": s.burned.len(),
         "autoRoute": s.auto_route,
         "warpStable": s.warp_stable,
+        "failClosed": s.fail_closed,
+        "chainProxiesViaWarp": s.chain_proxies_via_warp,
         "rotateForever": s.rotate_forever,
         "autoResumeGoal": s.auto_resume_goal,
     }))
@@ -727,6 +741,12 @@ pub async fn set_options(next: Value) -> Result<Value, String> {
     if let Some(b) = next["warpStable"].as_bool() {
         s.warp_stable = b;
     }
+    if let Some(b) = next["failClosed"].as_bool() {
+        s.fail_closed = b;
+    }
+    if let Some(b) = next["chainProxiesViaWarp"].as_bool() {
+        s.chain_proxies_via_warp = b;
+    }
     if let Some(b) = next["rotateForever"].as_bool() {
         let turning_off = s.rotate_forever && !b;
         s.rotate_forever = b;
@@ -784,6 +804,16 @@ pub fn service_env() -> Result<Value, String> {
         "OPENCODE_INFINITE_FREE_RETRY".into(),
         Value::String("0".into()),
     );
+    // An opt-in free-limit fallback (`<providerID>/<modelID>`) set in the launching environment is
+    // inherited by the sidecar as-is; only a non-empty value is forwarded.
+    if let Ok(spec) = std::env::var("OPENCODE_INFINITE_FREE_FALLBACK")
+        && !spec.trim().is_empty()
+    {
+        map.insert(
+            "OPENCODE_INFINITE_FREE_FALLBACK".into(),
+            Value::String(spec),
+        );
+    }
     if let Some(dir) = native_dir() {
         map.insert(
             "OPENCODE_NATIVE_DIR".into(),
@@ -2026,9 +2056,11 @@ pub fn set_auto_route(on: bool) -> Result<Value, String> {
     Ok(js::undefined())
 }
 
-/// "Auto": the first route of `AUTO_ORDER` that connects, and Direct when none does.
+/// "Auto": the first route of `AUTO_ORDER` that connects, and Direct when none does — unless
+/// fail-closed is on, in which case no route also means no egress at all.
 pub async fn auto_connect() -> Result<Value, String> {
     let start = switch_ticket();
+    let entry_mode = load_saved().mode;
     for mode in AUTO_ORDER {
         // A WARP that is still coming up often fails its first connect.
         for _ in 0..if mode == "WARP" { 2 } else { 1 } {
@@ -2052,6 +2084,24 @@ pub async fn auto_connect() -> Result<Value, String> {
     }
     if cut_after(start) {
         return Ok(superseded());
+    }
+    if load_saved().fail_closed {
+        // No route connected and fail-closed is on: put back the route the person had before Auto
+        // tried (it may still answer later), and never persist NONE — the gate goes direct only in
+        // NONE, so landing there would leak the real address.
+        if entry_mode != "NONE" {
+            let back = switch_mode(entry_mode.clone()).await?;
+            if back["superseded"].as_bool() == Some(true) {
+                return Ok(back);
+            }
+        }
+        set_auto_route(true)?;
+        return Ok(serde_json::json!({
+            "ok": false,
+            "limited": false,
+            "message": "Auto: no route connected. Fail-closed is on, so the connection stays blocked instead of going direct.",
+            "mode": load_saved().mode,
+        }));
     }
     let mut v = switch_mode("NONE".into()).await?;
     if v["superseded"].as_bool() == Some(true) {
