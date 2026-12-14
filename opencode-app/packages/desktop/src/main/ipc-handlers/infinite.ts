@@ -242,7 +242,11 @@ export const infiniteHandlers = InfiniteRpcs.toLayer(
               // must not spend one of the three tries or tell the person the IP hunt gave up.
               if (net.busy) {
                 autoStatus(`another rotation is still running (${net.message}), retrying in 15 s`)
-                setTimeout(() => trigger("retry while another rotation runs"), 15_000)
+                clearRetry()
+                retryTimer = setTimeout(() => {
+                  retryTimer = undefined
+                  trigger("retry while another rotation runs")
+                }, 15_000)
                 return
               }
               if (failedHunts < 3) {
