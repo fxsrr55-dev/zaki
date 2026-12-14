@@ -2386,7 +2386,7 @@ pub fn limit_session(block: String) -> Result<Value, String> {
 
 /// Returns true when a session is currently being probed or inside the post-resume quiet window.
 pub fn is_session_blocked(
-    session_id: String,
+    session_id: &str,
     from_stream: bool,
     now: Option<f64>,
 ) -> Result<Value, String> {
@@ -2394,18 +2394,18 @@ pub fn is_session_blocked(
         return Ok(Value::Bool(false));
     }
     let g = st().lock().map_err(|e| e.to_string())?;
-    if g.probing.contains(&session_id) {
+    if g.probing.contains(session_id) {
         return Ok(Value::Bool(true));
     }
     let t = now.unwrap_or_else(now_ms);
     if g.probe_done
-        .get(&session_id)
+        .get(session_id)
         .is_some_and(|&done| t - done < PROBE_DONE_MS)
     {
         return Ok(Value::Bool(true));
     }
     if !from_stream {
-        if let Some(&resumed) = g.resumed_at.get(&session_id)
+        if let Some(&resumed) = g.resumed_at.get(session_id)
             && t - resumed < RENDERER_QUIET_MS
         {
             return Ok(Value::Bool(true));
@@ -2727,8 +2727,8 @@ mod tests {
             g.probe_done.insert(fresh.into(), now_ms());
             g.probe_done.insert(old.into(), now_ms() - PROBE_DONE_MS - 1.0);
         }
-        assert_eq!(is_session_blocked(fresh.into(), true, None).unwrap(), true);
-        assert_eq!(is_session_blocked(old.into(), true, None).unwrap(), false);
+        assert_eq!(is_session_blocked(&fresh, true, None).unwrap(), true);
+        assert_eq!(is_session_blocked(&old, true, None).unwrap(), false);
         if let Ok(mut g) = st().lock() {
             g.probe_done.remove(fresh);
             g.probe_done.remove(old);

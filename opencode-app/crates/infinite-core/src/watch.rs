@@ -526,7 +526,7 @@ async fn await_rotation_turn(
         |sid, from_s| {
             let now = now_ms();
             if !sid.is_empty()
-                && super::engine::is_session_blocked(sid.to_string(), from_s, Some(now))
+                && super::engine::is_session_blocked(sid, from_s, Some(now))
                     .ok()
                     .and_then(|v| v.as_bool())
                     == Some(true)
