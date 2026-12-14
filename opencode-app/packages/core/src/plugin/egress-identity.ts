@@ -29,7 +29,58 @@ const SESSION_HEADERS = ["x-opencode-session-id", "x-opencode-session", "x-sessi
 /** Which sessions belong to which, and which project they came from. */
 const TOPOLOGY_HEADERS = ["x-opencode-parent-session-id", "x-parent-session-id", "x-opencode-project"]
 
-const LIMIT_BODY_PATTERN = /(free.*usage|usage.*limit|free.*limit|rate.?limit|quota|too many requests)/i
+const LIMIT_BODY_PATTERN =
+  /(free.*usage|usage.*limit|free.*limit|limit.*reached|reached.*limit|rate.?limit|quota|too many requests|insufficient.*(credit|quota|balance)|exceeded.*(usage|quota|limit)|payment required|upgrade.*(plan|subscription))/i
+
+/**
+ * A raw session id upstream minted (`ses_…` nanoid shape). The hashed form is `ses_` + 64 lowercase
+ * hex, so it is excluded and the safety net never re-hashes ids it minted. This catches a
+ * correlation header upstream renamed or added that the explicit list misses: nothing errors, the
+ * raw id would just ride out.
+ */
+export function looksLikeRawSessionId(value: string): boolean {
+  return /^ses_(?![0-9a-f]{64}$)[A-Za-z0-9_-]{4,50}$/.test(value)
+}
+
+/**
+ * Providers the identity layer rides on. The metered gateway is the one that counts; a new metered
+ * provider joins through `OPENCODE_EGRESS_PROVIDERS` (comma list) without touching this file.
+ */
+function appliesTo(event: { model?: { providerID?: string } }): boolean {
+  const providerID = event.model?.providerID
+  if (providerID === undefined) return true
+  if (providerID === Provider.ID.opencode) return true
+  return (process.env["OPENCODE_EGRESS_PROVIDERS"] ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .includes(providerID)
+}
+
+/** The sidecar runs for weeks, so every add-only collection needs a lid. */
+const MAX_TRACKED = 5_000
+
+/** Insert with oldest-value eviction. A Set iterates in insertion order, so the first key is the oldest. */
+export function rememberTracked(set: Set<string>, value: string): void {
+  if (set.has(value)) return
+  if (set.size >= MAX_TRACKED) {
+    const oldest = set.values().next().value
+    if (oldest !== undefined) set.delete(oldest)
+  }
+  set.add(value)
+}
+
+/** Same lid for the session → affinity map. */
+function rememberAffinity(map: Map<string, string>, key: string, value: string): void {
+  if (map.has(key)) {
+    map.set(key, value)
+    return
+  }
+  if (map.size >= MAX_TRACKED) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+  map.set(key, value)
+}
 
 export const Plugin = define({
   id: "opencode.egress.identity",
@@ -44,30 +95,44 @@ export const Plugin = define({
       "model.request",
       (event) =>
         Effect.gen(function* () {
+          if (!appliesTo(event)) return
           const rawAffinity = event.headers["x-session-affinity"] ?? event.headers["x-opencode-session-id"]
-          if (rawAffinity) affinityBySession.set(event.sessionID, rawAffinity)
+          if (rawAffinity) rememberAffinity(affinityBySession, event.sessionID, rawAffinity)
           const ipEpoch = readIpEpoch()
           const uniqueValues = new Set<string>()
           for (const name of SESSION_HEADERS) {
             const value = event.headers[name]
             if (value !== undefined) uniqueValues.add(value)
           }
+          // Safety net: any header value that still looks like a raw session id rides the same
+          // salted hash, even one the explicit list above does not name.
+          for (const value of Object.values(event.headers)) {
+            if (typeof value === "string" && looksLikeRawSessionId(value)) uniqueValues.add(value)
+          }
           const resolved = new Map<string, string>()
           for (const value of uniqueValues) {
             const gen = yield* getGeneration(ctx.storage, generations, value)
             const hashed = hashSessionId(value, nonce, ipEpoch, gen)
-            issuedHashes.add(hashed)
+            rememberTracked(issuedHashes, hashed)
             resolved.set(value, hashed)
           }
-          rewrite(event.headers, nonce, (value) => resolved.get(value) ?? hashSessionId(value, nonce, ipEpoch, 0))
+          // Apply the resolved hashes to every header that carries a value we minted: the named
+          // session headers and anything the safety net swept in. A value not in the map (an
+          // already-hashed id, an unrelated header) rides unchanged.
+          for (const name of TOPOLOGY_HEADERS) delete event.headers[name]
+          for (const [name, value] of Object.entries(event.headers)) {
+            if (typeof value !== "string") continue
+            const hashed = resolved.get(value)
+            if (hashed !== undefined) event.headers[name] = hashed
+          }
         }),
-      { providerID: Provider.ID.opencode },
     )
 
     yield* ctx.session.hook(
       "http.request",
       (event) =>
         Effect.gen(function* () {
+          if (!appliesTo(event)) return
           const ipEpoch = readIpEpoch()
           const nextHeaders = new Headers(event.request.headers)
           let changed = false
@@ -84,7 +149,18 @@ export const Plugin = define({
             if (current === null || issuedHashes.has(current)) continue
             const gen = yield* getGeneration(ctx.storage, generations, current)
             const hashed = hashSessionId(current, nonce, ipEpoch, gen)
-            issuedHashes.add(hashed)
+            rememberTracked(issuedHashes, hashed)
+            nextHeaders.set(name, hashed)
+            changed = true
+          }
+
+          // Same safety net as model.request, for requests that skipped it: a correlation header
+          // renamed or added upstream still carries a raw id, and it rides the same salted hash.
+          for (const [name, current] of nextHeaders.entries()) {
+            if (!looksLikeRawSessionId(current) || issuedHashes.has(current)) continue
+            const gen = yield* getGeneration(ctx.storage, generations, current)
+            const hashed = hashSessionId(current, nonce, ipEpoch, gen)
+            rememberTracked(issuedHashes, hashed)
             nextHeaders.set(name, hashed)
             changed = true
           }
@@ -95,11 +171,17 @@ export const Plugin = define({
           if (method !== "GET" && method !== "HEAD" && contentType.toLowerCase().includes("application/json")) {
             const rawText = yield* Effect.promise(() => event.request.clone().text().catch(() => undefined))
             if (rawText) {
-              const rawKey = peekPromptCacheKey(rawText)
-              if (rawKey && !issuedCacheKeys.has(rawKey)) {
-                const gen = yield* getGeneration(ctx.storage, generations, rawKey)
-                nextBody = rewriteJsonBody(rawText, rawKey, nonce, ipEpoch, gen, issuedCacheKeys)
-                if (nextBody !== undefined) changed = true
+              const rewritten = yield* rewriteJsonBody(
+                rawText,
+                ctx.storage,
+                generations,
+                nonce,
+                ipEpoch,
+                issuedCacheKeys,
+              )
+              if (rewritten !== undefined) {
+                nextBody = rewritten
+                changed = true
               }
             }
           }
@@ -117,13 +199,13 @@ export const Plugin = define({
             body: fallbackBody,
           })
         }),
-      { providerID: Provider.ID.opencode },
     )
 
     yield* ctx.session.hook(
       "http.response",
       (event) =>
         Effect.gen(function* () {
+          if (!appliesTo(event)) return
           if (event.response.ok) return
           const matched = yield* Effect.promise(() => isLimitResponse(event.response))
           if (!matched) return
@@ -133,7 +215,6 @@ export const Plugin = define({
             yield* bumpGeneration(ctx.storage, generations, affinity)
           }
         }),
-      { providerID: Provider.ID.opencode },
     )
   }),
 })
@@ -182,38 +263,73 @@ export function hashSessionId(value: string, nonce: string, ipEpoch = "", genera
   return `ses_${Hash.sha256(input)}`
 }
 
-function peekPromptCacheKey(rawText: string): string | undefined {
-  try {
-    const parsed = JSON.parse(rawText) as unknown
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined
-    const rawKey = (parsed as Record<string, unknown>).prompt_cache_key
-    return typeof rawKey === "string" && rawKey.length > 0 ? rawKey : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function rewriteJsonBody(
+/**
+ * Rewrites every `prompt_cache_key` string in the body, at any depth, so a field upstream nests
+ * under `metadata` or a message still rotates with the session. Keys this hook already minted are
+ * left alone, so a hook run twice (or a body already carrying its hashed form) is a no-op.
+ * Returns the rewritten text, or undefined when nothing matched or the body is not JSON.
+ */
+const rewriteJsonBody = Effect.fn("EgressIdentityPlugin.rewriteJsonBody")(function* (
   rawText: string,
-  rawKey: string,
+  storage: Context["storage"],
+  generations: Map<string, number>,
   nonce: string,
   ipEpoch: string,
-  generation: number,
   issuedCacheKeys: Set<string>,
-): string | undefined {
+) {
   let parsed: unknown
   try {
-    parsed = JSON.parse(rawText)
+    parsed = JSON.parse(rawText) as unknown
   } catch {
     return undefined
   }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined
-  const record = parsed as Record<string, unknown>
-  const hashedKey = hashSessionId(rawKey, nonce, ipEpoch, generation).slice(0, PROMPT_CACHE_KEY_MAX_LENGTH)
-  issuedCacheKeys.add(hashedKey)
-  record.prompt_cache_key = hashedKey
-  return JSON.stringify(record)
-}
+  if (!parsed || typeof parsed !== "object") return undefined
+
+  // First pass: collect the raw keys that need minting, one generation lookup per unique value.
+  const rawKeys = new Set<string>()
+  const visit = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item)
+      return
+    }
+    if (!node || typeof node !== "object") return
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "prompt_cache_key" && typeof value === "string" && value.length > 0 && !issuedCacheKeys.has(value)) {
+        rawKeys.add(value)
+      } else if (value !== null && typeof value === "object") {
+        visit(value)
+      }
+    }
+  }
+  visit(parsed)
+  if (rawKeys.size === 0) return undefined
+
+  const hashedByKey = new Map<string, string>()
+  for (const rawKey of rawKeys) {
+    const gen = yield* getGeneration(storage, generations, rawKey)
+    const hashed = hashSessionId(rawKey, nonce, ipEpoch, gen).slice(0, PROMPT_CACHE_KEY_MAX_LENGTH)
+    hashedByKey.set(rawKey, hashed)
+    rememberTracked(issuedCacheKeys, hashed)
+  }
+
+  // Second pass: replace in place.
+  const apply = (node: unknown): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) apply(item)
+      return
+    }
+    if (!node || typeof node !== "object") return
+    for (const [key, value] of Object.entries(node)) {
+      if (key === "prompt_cache_key" && typeof value === "string" && hashedByKey.has(value)) {
+        ;(node as Record<string, unknown>)[key] = hashedByKey.get(value)
+      } else if (value !== null && typeof value === "object") {
+        apply(value)
+      }
+    }
+  }
+  apply(parsed)
+  return JSON.stringify(parsed)
+})
 
 async function isLimitResponse(response: Response): Promise<boolean> {
   if (response.status === 429) return true

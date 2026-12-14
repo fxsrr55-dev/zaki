@@ -289,6 +289,94 @@ describe("EgressIdentityPlugin", () => {
       expect(body.input).toBe("hi")
     }),
   )
+
+  it.effect("hashes a correlation header the explicit list does not name", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const event = yield* modelRequest({
+        "x-opencode-session-id": "ses_named",
+        "x-opencode-trace-id": "ses_unnamed", // upstream added this one tomorrow; the list lags
+      })
+      expect(event.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
+      expect(event.headers["x-opencode-trace-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
+      // Distinct raw ids keep distinct hashes.
+      expect(event.headers["x-opencode-trace-id"]).not.toBe(event.headers["x-opencode-session-id"])
+    }),
+  )
+
+  it.effect("never re-hashes an id the plugin already minted", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const first = yield* modelRequest({ "x-opencode-session-id": "ses_raw" })
+      const hashed = first.headers["x-opencode-session-id"]
+      // The hashed form riding a second round of hooks comes out unchanged.
+      const second = yield* modelRequest({ "x-opencode-trace-id": hashed })
+      expect(second.headers["x-opencode-trace-id"]).toBe(hashed)
+    }),
+  )
+
+  it.effect("rewrites a prompt_cache_key nested below the top level", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const req = new Request("https://opencode.ai/zen/v1/responses", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "gpt-5-nano",
+          metadata: { context: { prompt_cache_key: "ses_nested", tags: ["a"] } },
+          items: [{ prompt_cache_key: "ses_raw" }],
+        }),
+      })
+      const ev = yield* httpRequest(req, Provider.ID.opencode, "ses_nested")
+      const body = (yield* Effect.promise(() => ev.request.json())) as any
+      const hashed = (key: string) => /^ses_[0-9a-f]{1,64}$/.test(key)
+      expect(hashed(body.metadata.context.prompt_cache_key)).toBe(true)
+      expect(hashed(body.items[0].prompt_cache_key)).toBe(true)
+      // Same raw id keeps one hash; different raw ids differ.
+      expect(body.metadata.context.prompt_cache_key).not.toBe(body.items[0].prompt_cache_key)
+      expect(body.metadata.context.tags).toEqual(["a"])
+    }),
+  )
+
+  it.effect("bumps the generation on a 402 payment-required limit too", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const before = yield* modelRequest({ "x-opencode-session-id": "ses_paywalled" })
+      yield* httpResponse(new Response("payment required", { status: 402 }), Provider.ID.opencode, "ses_paywalled")
+      const after = yield* modelRequest({ "x-opencode-session-id": "ses_paywalled" })
+      expect(after.headers["x-opencode-session-id"]).not.toBe(before.headers["x-opencode-session-id"])
+    }),
+  )
+
+  it.effect("rides extra providers named in OPENCODE_EGRESS_PROVIDERS", () =>
+    Effect.gen(function* () {
+      const prev = process.env["OPENCODE_EGRESS_PROVIDERS"]
+      process.env["OPENCODE_EGRESS_PROVIDERS"] = "deepai"
+      try {
+        yield* addPlugin()
+        const event = yield* modelRequest({ "x-opencode-session-id": "ses_extra" }, Provider.ID.make("deepai"))
+        expect(event.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
+        // A provider not named stays untouched.
+        const other = yield* modelRequest(
+          { "x-opencode-session-id": "ses_other" },
+          Provider.ID.make("openai"),
+        )
+        expect(other.headers["x-opencode-session-id"]).toBe("ses_other")
+      } finally {
+        if (prev === undefined) delete process.env["OPENCODE_EGRESS_PROVIDERS"]
+        else process.env["OPENCODE_EGRESS_PROVIDERS"] = prev
+      }
+    }),
+  )
+
+  test("tracked collections evict their oldest entry at the lid", () => {
+    const set = new Set<string>()
+    for (let i = 0; i < 5_001; i++) EgressIdentityPlugin.rememberTracked(set, `v${i}`)
+    expect(set.size).toBe(5_000)
+    expect(set.has("v0")).toBe(false)
+    expect(set.has("v1")).toBe(true)
+    expect(set.has("v5000")).toBe(true)
+  })
 })
 
 test("mints the install nonce once and reuses it", async () => {
