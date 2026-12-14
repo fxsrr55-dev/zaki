@@ -113,7 +113,7 @@ fn process_image(pid: &str) -> Option<String> {
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x0800_0000);
     let out = cmd.output().ok()?;
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
     let first = text.lines().next()?.trim().trim_start_matches('"').to_string();
     let name = first.split('"').next()?.to_ascii_lowercase();
     if name.is_empty() { None } else { Some(name) }
