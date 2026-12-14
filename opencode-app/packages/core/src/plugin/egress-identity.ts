@@ -202,6 +202,23 @@ export const Plugin = define({
     )
 
     yield* ctx.session.hook(
+      "experimental.ws.handshake",
+      (evt) =>
+        Effect.gen(function* () {
+          if (!appliesTo(evt)) return
+          const ipEpoch = readIpEpoch()
+          for (const name of TOPOLOGY_HEADERS) delete evt.headers[name]
+          // The WebSocket path bypasses http.request entirely: the handshake headers would ride
+          // raw ids out the same door the HTTP hooks close. Same rules, same salt.
+          for (const [name, value] of Object.entries(evt.headers)) {
+            if (typeof value !== "string" || !looksLikeRawSessionId(value) || issuedHashes.has(value)) continue
+            const gen = yield* getGeneration(ctx.storage, generations, value)
+            evt.headers[name] = hashSessionId(value, nonce, ipEpoch, gen)
+          }
+        }),
+    )
+
+    yield* ctx.session.hook(
       "http.response",
       (event) =>
         Effect.gen(function* () {

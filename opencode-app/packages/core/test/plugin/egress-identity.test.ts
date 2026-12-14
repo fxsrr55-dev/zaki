@@ -377,6 +377,26 @@ describe("EgressIdentityPlugin", () => {
     expect(set.has("v1")).toBe(true)
     expect(set.has("v5000")).toBe(true)
   })
+
+  it.effect("hashes the ids a websocket handshake would carry raw", () =>
+    Effect.gen(function* () {
+      yield* addPlugin()
+      const hooks = yield* PluginHooks.Service
+      const evt = yield* hooks.trigger("session", "experimental.ws.handshake", {
+        url: "wss://opencode.ai/zen/v1/ws",
+        headers: {
+          "x-opencode-session-id": "ses_wsraw",
+          "x-opencode-parent-session-id": "ses_parent",
+          "x-opencode-project": "prj_secret",
+          "user-agent": "opencode/2.6.0/opencode",
+        },
+      } as any)
+      expect(evt.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
+      expect(evt.headers["x-opencode-parent-session-id"]).toBeUndefined()
+      expect(evt.headers["x-opencode-project"]).toBeUndefined()
+      expect(evt.headers["user-agent"]).toBe("opencode/2.6.0/opencode")
+    }),
+  )
 })
 
 test("mints the install nonce once and reuses it", async () => {
