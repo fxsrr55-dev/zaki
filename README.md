@@ -31,8 +31,9 @@ Verify a download against `SHA256SUMS` before running it.
 
 - **Fail-closed connection (opt-in)**: when Auto finds no working route, the connection stays blocked instead of going direct with your real address; free-list proxies can also be chained through WARP. Both are new switches in the engine options, off by default.
 - **Free-limit fallback model**: when the free allowance runs out, the chat can continue on a configured provider/model (for example DeepSeek) instead of only rotating the IP.
-- **Safer launches**: the terminal launchers now refuse to start while a setup or update is swapping the app files, and stop when WARP setup fails instead of carrying on broken.
+- **Safer launches**: the terminal launchers now refuse to start while a setup or update is swapping the app files, stop when WARP setup fails instead of carrying on broken, and bound free-proxy selection in time and size.
 - **More exits, harder checks**: Geonode, proxifly and vakhov feeds join the free proxy lists, and proxy probing falls back across three targets when one is unreachable.
+- **Exhausted quotas end the step**: a spent provider quota is no longer retried on the same model — its error surfaces immediately. Database migrations now verify TLS certificates too.
 
 Full notes: [release v2.65.0](https://gitlab.com/jekooo/opencode-infinite/-/releases/v2.65.0).
 
