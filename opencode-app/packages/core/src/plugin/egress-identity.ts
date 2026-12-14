@@ -171,17 +171,23 @@ export const Plugin = define({
           if (method !== "GET" && method !== "HEAD" && contentType.toLowerCase().includes("application/json")) {
             const rawText = yield* Effect.promise(() => event.request.clone().text().catch(() => undefined))
             if (rawText) {
-              const rewritten = yield* rewriteJsonBody(
-                rawText,
-                ctx.storage,
-                generations,
-                nonce,
-                ipEpoch,
-                issuedCacheKeys,
-              )
-              if (rewritten !== undefined) {
-                nextBody = rewritten
-                changed = true
+              // The bodies are megabytes: parse+stringify only when a cache key is even present.
+              // The walk would find none and return undefined anyway; this skips the round trip.
+              if (!rawText.includes("prompt_cache_key")) {
+                // Headers alone may still have changed; the body rides untouched.
+              } else {
+                const rewritten = yield* rewriteJsonBody(
+                  rawText,
+                  ctx.storage,
+                  generations,
+                  nonce,
+                  ipEpoch,
+                  issuedCacheKeys,
+                )
+                if (rewritten !== undefined) {
+                  nextBody = rewritten
+                  changed = true
+                }
               }
             }
           }
