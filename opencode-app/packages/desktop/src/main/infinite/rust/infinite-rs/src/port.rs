@@ -147,7 +147,7 @@ pub fn is_session_blocked(
     from_stream: bool,
     now: Option<f64>,
 ) -> Result<Value, String> {
-    infinite_core::engine::is_session_blocked(session_id, from_stream, now)
+    infinite_core::engine::is_session_blocked(&session_id, from_stream, now)
 }
 
 pub async fn session_model(session_id: String) -> Result<Value, String> {
