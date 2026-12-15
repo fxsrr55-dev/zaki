@@ -8,8 +8,8 @@ There are **two desktop versions**. They share the same engine and the same reco
 |---|---|---|
 | Shell | Rust, drawn by `rune` | Chromium + Electron |
 | Install | setup with in-app updates (Windows), one portable executable (Linux) | one-click installer (Windows), AppImage (Linux) |
-| Current | **2.66.0** | **2.66.0** (release v2.66.0) |
-| Package | [OpenCode Infinite (Rune) Setup.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.66.0/OpenCode-Infinite-Rune-Setup.exe) | [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.0/OpenCode-Infinite.exe) |
+| Current | **2.66.1** | **2.66.1** (release v2.66.1) |
+| Package | [OpenCode Infinite (Rune) Setup.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.66.1/OpenCode-Infinite-Rune-Setup.exe) | [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.1/OpenCode-Infinite.exe) |
 | Unpacked | about 500 MB | about 1 GB |
 | Terminal launchers | not shipped with it | [OpenCode Infinite.bat](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/OpenCode%20Infinite.bat?inline=false), [opencode-infinite.sh](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/opencode-infinite.sh?inline=false) |
 | Guide | [docs/versions/rune.md](docs/versions/rune.md) | [docs/versions/electron.md](docs/versions/electron.md) |
@@ -20,20 +20,20 @@ Both versions talk to the same CLI sidecar and use the same connection modes, so
 
 | I want… | Use… |
 |---|---|
-| The small, fast desktop app | **Rune**, run [OpenCode Infinite (Rune) Setup.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.66.0/OpenCode-Infinite-Rune-Setup.exe) |
-| The Electron app with its own installer | **Electron desktop**, run [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.0/OpenCode-Infinite.exe) |
+| The small, fast desktop app | **Rune**, run [OpenCode Infinite (Rune) Setup.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.66.1/OpenCode-Infinite-Rune-Setup.exe) |
+| The Electron app with its own installer | **Electron desktop**, run [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.1/OpenCode-Infinite.exe) |
 | A single file that runs in a terminal | [OpenCode Infinite.bat](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/OpenCode%20Infinite.bat?inline=false) on Windows or [opencode-infinite.sh](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/opencode-infinite.sh?inline=false) on Linux |
 | To continue a chat after a free-tier limit | either desktop with **Auto** enabled |
 
 Verify a download against `SHA256SUMS` before running it.
 
-## What's new in 2.66.0
+## What's new in 2.66.1
 
-- **The identity rotates with the exit**: a new egress-identity layer hashes the session ids the metered provider groups requests by under the current exit epoch, drops the topology headers, and rewrites the body's cache key — a new IP now arrives as a new identity, not the same chat wearing a different coat.
-- **WARP survives Cloudflare's registration limiter**: a refused registration (HTTP 429) now opens a 15-minute block and falls through to the bundled tunnel instead of hammering the API with fresh keys — a machine that rotated a few times could lock itself out of WARP entirely.
-- **No more stack-overflow crash after long retries**: the recovery loop that waited out a free limit held ~390 nested frames on a 2 MB Windows stack and crashed the desktop with 0xC00000FD; it now waits in a loop at constant stack depth.
+- **Free models work again**: 2.66.0's egress-identity layer rewrote session ids into a shape the gateway no longer accepted, and every free-model request was refused before anything was spent — updating to 2.66.0 broke the free tier exactly as reported in [issue #9](https://gitlab.com/jekooo/opencode-infinite/-/issues/9). The ids are now minted with the same time stamp and alphabet the gateway itself uses, and the project header rides again.
+- **The identity still rotates with the exit**: session ids, cache keys and correlation still change when the exit IP changes — the fix keeps the rotation and drops only the parts the gateway refuses.
+- **The perf work from !131 rides along**: fewer allocations on the hot paths, behaviour unchanged.
 
-Full notes: [release v2.66.0](https://gitlab.com/jekooo/opencode-infinite/-/releases/v2.66.0).
+Full notes: [release v2.66.1](https://gitlab.com/jekooo/opencode-infinite/-/releases/v2.66.1).
 
 ## Documentation
 
@@ -49,10 +49,10 @@ Each app is one file: click its name to download it, then run it. GitLab stores 
 
 | System | File | Version |
 |---|---|---|
-| Windows 10/11 x64 (installer, updates itself) | [**OpenCode Infinite (Rune) Setup.exe**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.66.0/OpenCode-Infinite-Rune-Setup.exe) | Rune **2.66.0** |
-| Linux x64 | [**OpenCode Infinite (Rune)**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.66.0/OpenCode-Infinite-Rune) | Rune **2.66.0** |
-| Windows 10/11 x64 | [**OpenCode Infinite.exe**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.0/OpenCode-Infinite.exe) | Electron **2.66.0** |
-| Linux x64 | [**OpenCode Infinite.AppImage**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.0/OpenCode-Infinite.AppImage) | Electron **2.66.0** |
+| Windows 10/11 x64 (installer, updates itself) | [**OpenCode Infinite (Rune) Setup.exe**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.66.1/OpenCode-Infinite-Rune-Setup.exe) | Rune **2.66.1** |
+| Linux x64 | [**OpenCode Infinite (Rune)**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.66.1/OpenCode-Infinite-Rune) | Rune **2.66.1** |
+| Windows 10/11 x64 | [**OpenCode Infinite.exe**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.1/OpenCode-Infinite.exe) | Electron **2.66.1** |
+| Linux x64 | [**OpenCode Infinite.AppImage**](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.1/OpenCode-Infinite.AppImage) | Electron **2.66.1** |
 | Windows (terminal) | [**OpenCode Infinite.bat**](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/OpenCode%20Infinite.bat?inline=false) | launcher |
 | Linux (terminal) | [**opencode-infinite.sh**](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/opencode-infinite.sh?inline=false) | launcher |
 | macOS 13+ Apple Silicon | [`opencode-desktop-mac-arm64.app.tar`](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.60.31/opencode-desktop-mac-arm64.app.tar) | Electron **2.2.32** (previous release) |
