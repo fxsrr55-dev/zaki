@@ -81,7 +81,7 @@ describe("EgressIdentityPlugin", () => {
         "x-opencode-session": "ses_abc",
         "X-Session-Id": "ses_abc",
       })
-      expect(event.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
+      expect(event.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
       expect(event.headers["x-opencode-session-id"]).not.toBe("ses_abc")
       expect(event.headers["x-session-affinity"]).toBe(event.headers["x-opencode-session-id"])
       expect(event.headers["x-opencode-session"]).toBe(event.headers["x-opencode-session-id"])
@@ -89,7 +89,7 @@ describe("EgressIdentityPlugin", () => {
     }),
   )
 
-  it.effect("drops the account's topology and leaves everything else alone", () =>
+  it.effect("keeps the account's topology and leaves everything else alone", () =>
     Effect.gen(function* () {
       yield* addPlugin()
       const event = yield* modelRequest({
@@ -100,9 +100,12 @@ describe("EgressIdentityPlugin", () => {
         "User-Agent": "opencode/2.4.4",
         "x-opencode-client": "opencode",
       })
-      expect(event.headers["x-opencode-parent-session-id"]).toBeUndefined()
-      expect(event.headers["x-parent-session-id"]).toBeUndefined()
-      expect(event.headers["x-opencode-project"]).toBeUndefined()
+      // The gateway binds the free allowance to the project id too — an old client sends it and is
+      // served, a request without one is refused — so the project id rides untouched. Parent
+      // session ids are correlation ids like any other: they ride minted.
+      expect(event.headers["x-opencode-parent-session-id"]).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+      expect(event.headers["x-parent-session-id"]).toBe(event.headers["x-opencode-parent-session-id"])
+      expect(event.headers["x-opencode-project"]).toBe("prj_1")
       expect(event.headers["User-Agent"]).toBe("opencode/2.4.4")
       expect(event.headers["x-opencode-client"]).toBe("opencode")
     }),
@@ -151,7 +154,7 @@ describe("EgressIdentityPlugin", () => {
 
         writeFileSync(file, "2-2000")
         const rotated = yield* modelRequest({ "x-opencode-session-id": "ses_abc", "x-session-affinity": "ses_abc" })
-        expect(rotated.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
+        expect(rotated.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
         expect(rotated.headers["x-opencode-session-id"]).not.toBe(first.headers["x-opencode-session-id"])
       } finally {
         if (prev === undefined) delete process.env.OPENCODE_EGRESS_EPOCH_FILE
@@ -281,7 +284,7 @@ describe("EgressIdentityPlugin", () => {
       })
       const ev = yield* httpRequest(req, Provider.ID.opencode, "ses_raw")
       expect(ev.request.headers.get("x-opencode-project")).toBeNull()
-      expect(ev.request.headers.get("x-opencode-session-id")).toMatch(/^ses_[0-9a-f]{64}$/)
+      expect(ev.request.headers.get("x-opencode-session-id")).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
       expect(ev.request.headers.get("content-length")).toBeNull()
       const body = (yield* Effect.promise(() => ev.request.json())) as Record<string, unknown>
       expect(body.prompt_cache_key).toBe(ev.request.headers.get("x-opencode-session-id")!.slice(0, 64))
@@ -297,8 +300,8 @@ describe("EgressIdentityPlugin", () => {
         "x-opencode-session-id": "ses_named",
         "x-opencode-trace-id": "ses_unnamed", // upstream added this one tomorrow; the list lags
       })
-      expect(event.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
-      expect(event.headers["x-opencode-trace-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
+      expect(event.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+      expect(event.headers["x-opencode-trace-id"]).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
       // Distinct raw ids keep distinct hashes.
       expect(event.headers["x-opencode-trace-id"]).not.toBe(event.headers["x-opencode-session-id"])
     }),
@@ -329,7 +332,7 @@ describe("EgressIdentityPlugin", () => {
       })
       const ev = yield* httpRequest(req, Provider.ID.opencode, "ses_nested")
       const body = (yield* Effect.promise(() => ev.request.json())) as any
-      const hashed = (key: string) => /^ses_[0-9a-f]{1,64}$/.test(key)
+      const hashed = (key: string) => /^ses_[0-9A-Za-z]{1,26}$/.test(key)
       expect(hashed(body.metadata.context.prompt_cache_key)).toBe(true)
       expect(hashed(body.items[0].prompt_cache_key)).toBe(true)
       // Same raw id keeps one hash; different raw ids differ.
@@ -355,7 +358,7 @@ describe("EgressIdentityPlugin", () => {
       try {
         yield* addPlugin()
         const event = yield* modelRequest({ "x-opencode-session-id": "ses_extra" }, Provider.ID.make("deepai"))
-        expect(event.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
+        expect(event.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
         // A provider not named stays untouched.
         const other = yield* modelRequest(
           { "x-opencode-session-id": "ses_other" },
@@ -391,9 +394,8 @@ describe("EgressIdentityPlugin", () => {
           "user-agent": "opencode/2.6.0/opencode",
         },
       } as any)
-      expect(evt.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
-      expect(evt.headers["x-opencode-parent-session-id"]).toBeUndefined()
-      expect(evt.headers["x-opencode-project"]).toBeUndefined()
+      expect(evt.headers["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+      expect(evt.headers["x-opencode-project"]).toBe("prj_secret")
       expect(evt.headers["user-agent"]).toBe("opencode/2.6.0/opencode")
     }),
   )
@@ -414,6 +416,6 @@ test("mints the install nonce once and reuses it", async () => {
 test("a different nonce gives the same session a different id", () => {
   const one = EgressIdentityPlugin.rewrite({ "x-opencode-session-id": "ses_abc" }, "0".repeat(32))
   const two = EgressIdentityPlugin.rewrite({ "x-opencode-session-id": "ses_abc" }, "1".repeat(32))
-  expect(one["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{64}$/)
+  expect(one["x-opencode-session-id"]).toMatch(/^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
   expect(one["x-opencode-session-id"]).not.toBe(two["x-opencode-session-id"])
 })
