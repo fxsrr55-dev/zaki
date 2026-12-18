@@ -6,27 +6,20 @@ upstream, so every sync has so far meant finding the base commit by matching fil
 is that missing link: keep it updated so the next sync starts from a known point instead of
 archaeology.
 
-## `opencode-app/rune/`
+## `opencode-app/rune/` (retired)
 
-Source: https://github.com/anomalyco/opencode-rune, branch `dev`.
+Source was https://github.com/anomalyco/opencode-rune, branch `dev` (carried up to `015fd913`, 2026-12-17).
+Upstream `anomalyco/opencode` absorbed `opencode-rune` directly into `packages/desktop/` and removed Electron/web (`3dfd0fbe39`, `29e0256eb0`, `1e5768ad51`), so the standalone `opencode-app/rune/` directory was removed and all fork integration now lives directly in `opencode-app/packages/desktop/` (`features/infinite`).
 
-| | |
-| --- | --- |
-| First vendored | commit `2397e16c` / `ebdec531` (2026-11-16 / 2026-11-30), base never recorded |
-| Last synced from | `d17a7119` (2026-12-07); three-way merge to `101f32c85` (2026-12-12) |
-| Synced up to upstream | `101f32c85` (2026-12-12) |
-
-All upstream files through `101f32c85` were carried over in the 2026-12-12 three-way merge (including `rune-drive`, PGO profiles, `session/events/mod.rs`, `shell/view/composer.rs`, `opencode-ui/src/popup/rows.rs`, `session-view`, and `docs/upstream-sync`).
-
-## `opencode-app/` (everything except `rune/`)
+## `opencode-app/` (unified monorepo, including `packages/desktop/`)
 
 Source: https://github.com/anomalyco/opencode, branch `dev`.
 
 | | |
 | --- | --- |
 | First vendored | commit `2397e16c` (2026-11-16), upstream base `caf8d6a554` (2026-11-08, found by file hashes) |
-| Last synced from | `ec988f5bc` (2026-12-03); three-way merge to `ea5c2690` (2026-12-12) |
-| Synced up to upstream | `ea5c2690` (2026-12-12) |
+| Last synced from | `ea5c2690` (2026-12-12); merged to `1e5768ad51` (2026-12-17) |
+| Synced up to upstream | `1e5768ad51` (2026-12-17) |
 
 ## Finding a base commit by hand
 
@@ -48,7 +41,4 @@ downloading blob content, and only fetches the blobs you actually ask to see.
 
 ## What never gets vendored
 
-`opencode-app/crates/infinite-core`, `opencode-app/crates/infinite-tokens`, and every call site that
-wires them into `rune/` and `packages/` are this fork's own code. They don't exist upstream and a
-sync should never need to touch them, beyond re-wiring them if upstream restructures the code they
-plug into.
+`opencode-app/crates/infinite-core`, `opencode-app/crates/infinite-tokens`, `opencode-app/resources/`, `opencode-app/packages/desktop/features/infinite`, and every call site that wires them into `packages/` are this fork's own code. They don't exist upstream and a sync should never need to touch them, beyond re-wiring them if upstream restructures the code they plug into.

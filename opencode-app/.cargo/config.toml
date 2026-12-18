@@ -7,8 +7,17 @@ git-fetch-with-cli = false
 [target.'cfg(all(windows, target_env = "msvc"))']
 rustflags = ["-C", "target-feature=+crt-static", "-C", "link-arg=/NODEFAULTLIB:libucrt.lib", "-C", "link-arg=/DEFAULTLIB:ucrt.lib"]
 
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld"
+
+[target.aarch64-pc-windows-msvc]
+linker = "rust-lld"
+
 [target.x86_64-unknown-linux-gnu]
-linker = "rune/apps/desktop/scripts/link-order-linux.sh"
+linker = "packages/desktop/apps/desktop/scripts/link-order-linux.sh"
+
+[target.aarch64-unknown-linux-gnu]
+linker = "packages/desktop/apps/desktop/scripts/link-order-linux.sh"
 
 [target.wasm32-unknown-unknown]
 rustflags = ["--cfg", "getrandom_backend=\"wasm_js\"", "-C", "target-feature=+simd128"]
