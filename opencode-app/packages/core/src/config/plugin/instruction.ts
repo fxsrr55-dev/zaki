@@ -4,6 +4,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { containsDirectory } from "@opencode/util/path"
+import { realpathSync } from "fs"
 import path from "path"
 import { Effect, FiberMap, PlatformError, PubSub, Result, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
@@ -146,7 +147,12 @@ export const Plugin = define({
               unavailable = true
               continue
             }
-            if (found instanceof InstructionDiscovery.File) files.push(found)
+            if (found instanceof InstructionDiscovery.File) {
+              // Empty Auto JB stays watched for live toggles, while leaving `files` so disabling it
+              // emits a removal notice in open sessions and omits a blank header in new ones.
+              if (isAutoJb(found.path) && found.content.trim() === "") continue
+              files.push(found)
+            }
           }
         }
         if (!environment.local) return unavailable ? Instructions.unavailable : files
@@ -289,12 +295,21 @@ function isMissingOrDenied(error: PlatformError.PlatformError) {
   )
 }
 
+function canonicalPath(file: string) {
+  const resolved = path.resolve(file)
+  try {
+    return realpathSync.native(resolved)
+  } catch {
+    return resolved
+  }
+}
+
 // The desktop shells name their Auto JB file here (crates/infinite-core/src/engine/mod.rs).
 function isAutoJb(file: string) {
   const target = process.env.OPENCODE_INFINITE_AUTO_JB_FILE
   if (!target) return false
-  const a = path.resolve(file)
-  const b = path.resolve(target)
+  const a = canonicalPath(file)
+  const b = canonicalPath(target)
   return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 

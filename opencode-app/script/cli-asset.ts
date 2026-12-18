@@ -9,7 +9,7 @@ import path from "node:path"
 
 const root = path.resolve(import.meta.dir, "..")
 const cliDist = path.join(root, "packages", "cli", "dist")
-const resources = path.join(root, "packages", "desktop", "resources")
+const resources = path.join(root, "resources")
 
 export function cliAssetName(platform: string = process.platform) {
   return platform === "win32" ? "opencode-cli.exe" : "opencode-cli"
