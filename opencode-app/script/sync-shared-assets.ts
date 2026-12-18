@@ -5,7 +5,7 @@ import path from "node:path"
 import { stageCli } from "./cli-asset"
 
 const root = path.resolve(import.meta.dir, "..")
-const desktopResources = path.join(root, "packages", "desktop", "resources")
+const desktopResources = path.join(root, "resources")
 
 const args = process.argv.slice(2)
 const targetFlagIdx = args.indexOf("--target")

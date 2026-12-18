@@ -39,6 +39,6 @@ tsconfig.tsbuildinfo
 # Legal drafts pending review are kept outside the repository; never copy them in.
 legal-drafts-private/
 
-# Portable Tor bundle for the desktop installer: download it yourself (see BUILD.md)
-packages/desktop/resources/tor/
-packages/desktop/resources/bin/
+# Portable Tor bundle and wireproxy binaries: downloaded locally per build machine
+resources/tor/
+resources/bin/

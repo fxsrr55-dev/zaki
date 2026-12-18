@@ -61,7 +61,7 @@ await $`bun run ${path.join(root, "script", "sync-shared-assets.ts")} --target $
 // every connect fails with "missing from this build", so the package must not ship without them.
 await stageRuneTools({
   outDir,
-  resources: path.join(root, "packages", "desktop", "resources"),
+  resources: path.join(root, "resources"),
   requireTools: !fast,
 })
 

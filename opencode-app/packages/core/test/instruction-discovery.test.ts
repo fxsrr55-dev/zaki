@@ -959,4 +959,57 @@ describe("ConfigInstructionPlugin.Plugin", () => {
       ),
     ),
   )
+
+  it.live("omits an empty Auto JB file from active instructions while keeping it watched", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) => {
+        const autoJbFile = path.join(tmp.path, "agents-md", "AGENTS.md")
+        const prev = process.env.OPENCODE_INFINITE_AUTO_JB_FILE
+        return Effect.gen(function* () {
+          process.env.OPENCODE_INFINITE_AUTO_JB_FILE = autoJbFile
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.dirname(autoJbFile), { recursive: true })
+            await fs.writeFile(autoJbFile, "Auto JB active")
+          })
+
+          const discovery = yield* start()
+          const watcher = yield* Watcher.Test
+          expect(yield* watcher.subscriptions()).toContainEqual({ path: autoJbFile, type: "file" })
+
+          const initialized = yield* readInitial(yield* discovery.load())
+          expect(initialized.text).toBe(`Instructions from: ${autoJbFile}\nAuto JB active`)
+
+          // Turning Auto JB off writes 0 bytes: it must drop out cleanly and emit a removal notice.
+          yield* Effect.promise(() => fs.writeFile(autoJbFile, ""))
+          yield* emitAndWait({ type: "update", path: autoJbFile })
+          const removed = yield* readUpdate(yield* discovery.load(), initialized)
+          expect(removed.text).toBe("Previously loaded instructions no longer apply.")
+
+          // Watcher stays attached so toggling Auto JB back on reloads it.
+          yield* Effect.promise(() => fs.writeFile(autoJbFile, "Auto JB back on"))
+          yield* emitAndWait({ type: "update", path: autoJbFile })
+          const restored = yield* readUpdate(yield* discovery.load(), removed)
+          expect(restored.text).toBe(`Instructions from: ${autoJbFile}\nAuto JB back on`)
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (prev === undefined) delete process.env.OPENCODE_INFINITE_AUTO_JB_FILE
+              else process.env.OPENCODE_INFINITE_AUTO_JB_FILE = prev
+            }),
+          ),
+          Effect.provide(
+            instructionLayer({
+              global: false,
+              project: false,
+              instructions: [autoJbFile],
+              locationServiceLayer: Layer.succeed(
+                Location.Service,
+                Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+              ),
+            }),
+          ),
+        )
+      }),
+    ),
+  )
 })

@@ -74,7 +74,7 @@ fn read_profile() -> Result<Map<String, Value>, String> {
     } else if let Ok(disk) = std::fs::read_to_string(profile_path()) {
         disk
     } else {
-        include_str!("../../../packages/desktop/resources/provider-profile.json").to_string()
+        include_str!("../../../resources/provider-profile.json").to_string()
     };
     let parsed: Value = serde_json::from_str(&text)
         .map_err(|_| "The provider profile shipped with the app is missing.".to_string())?;

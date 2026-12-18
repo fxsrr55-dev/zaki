@@ -1,4 +1,0 @@
-provider: generic
-url: https://gitlab.com/jekooo/opencode-infinite/-/releases/permalink/latest/downloads/
-channel: latest
-updaterCacheDirName: '@opencodedesktop-updater'
