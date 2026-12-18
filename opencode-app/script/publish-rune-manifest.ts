@@ -54,11 +54,18 @@ function sequence(version: string): number {
 const version = arg("version")
 const dir = arg("dir")
 const root = arg("root") ?? `${import.meta.dir}/../..`
+const targetFilter = arg("targets")
+  ?.split(",")
+  .map((s) => s.trim())
+  .filter(Boolean)
 if (!version) throw new Error("--version is required")
 if (!dir) throw new Error("--dir is required: the folder holding the release artifacts")
 
+const selected = targetFilter?.length ? ENTRIES.filter((e) => targetFilter.includes(e.key)) : ENTRIES
+if (selected.length === 0) throw new Error(`no matching entries for --targets ${targetFilter?.join(",")}`)
+
 const resolved: Array<{ entry: Entry; size: number; sha256: string; url: string }> = []
-for (const entry of ENTRIES) {
+for (const entry of selected) {
   const path = `${dir}/${entry.artifact}`
   const file = Bun.file(path)
   if (!(await file.exists())) throw new Error(`missing artifact: ${path}`)

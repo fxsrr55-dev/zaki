@@ -8,7 +8,8 @@ use rune_update::config::{
     DEFAULT_CHECK_INTERVAL, DEFAULT_INITIAL_DELAY, DEFAULT_MANIFEST_TIMEOUT,
     UpdaterConfig as RuneUpdaterConfig,
 };
-const DEFAULT_SERVICE_URL: &str = "https://opencode.ai/update";
+// OpenCode Infinite: the fork's own feed (`release/opencode/desktop-rune/latest.json`).
+const DEFAULT_SERVICE_URL: &str = "https://gitlab.com/jekooo/opencode-infinite/-/raw/main/release";
 use rune_update::feed::{AnomalyFeed, AnomalyProtocol, Feed, allowed_update_url, is_loopback_http};
 use rune_update::hooks::{ExternalOpen, ProfileLease, UpdateHooks};
 use rune_update::model::BuildChannel;
@@ -200,9 +201,12 @@ fn effective_build_channel() -> &'static str {
 }
 
 pub(crate) fn feed_channel_for(service_base: &str, build_channel: &str) -> String {
-    match (is_unified_service(service_base), build_channel) {
-        (_, "stable") => "stable".to_owned(),
-        (true, "beta") => "beta".to_owned(),
+    if !is_unified_service(service_base) {
+        return "latest".to_owned();
+    }
+    match build_channel {
+        "stable" => "stable".to_owned(),
+        "beta" => "beta".to_owned(),
         _ => "dev".to_owned(),
     }
 }
@@ -315,25 +319,9 @@ pub(crate) fn build_updater_config() -> RuneUpdaterConfig {
         }
     };
 
-    let windows_publisher = {
-        #[cfg(windows)]
-        {
-            if loopback_debug {
-                WindowsPublisherPolicy::Disabled
-            } else {
-                WindowsPublisherPolicy::AnyOf(
-                    crate::windows::ACCEPTED_PUBLISHERS
-                        .iter()
-                        .map(|s| (*s).to_owned())
-                        .collect(),
-                )
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            WindowsPublisherPolicy::AnyOf(vec![crate::windows::EXPECTED_PUBLISHER.to_owned()])
-        }
-    };
+    // Fork builds are unsigned and verified by the HTTPS feed's SHA-256 (`docs/releases.md`).
+    let _ = crate::windows::ACCEPTED_PUBLISHERS;
+    let windows_publisher = WindowsPublisherPolicy::Disabled;
 
     // Keep Ed25519 verification disabled until Anomaly embeds a real verifying public key so
     // enabling manifest signing server-side never bricks installed clients.
