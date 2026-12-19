@@ -878,6 +878,9 @@ async fn hunt_chain(
             return Ok(serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }));
         }
         if net["ok"].as_bool() != Some(true) {
+            if net["rateLimited"].as_bool() == Some(true) {
+                break;
+            }
             rotate_fails += 1;
             if rotate_fails < 2 {
                 continue;
@@ -895,6 +898,7 @@ async fn hunt_chain(
         let auto_engine = load_saved().warp_engine == "auto";
         if cur_mode == "WARP"
             && auto_engine
+            && !super::warp::registration_blocked()
             && let Some(ref ip) = net["ip"].as_str().map(ToOwned::to_owned)
             && before.as_deref() == Some(ip.as_str())
             && run_warp(&["status"]).await.0
@@ -959,6 +963,7 @@ async fn hunt_chain(
             && cur_mode == "WARP"
             && auto_engine
             && is_tunnel
+            && !super::warp::registration_blocked()
             && run_warp(&["status"]).await.0
         {
             if let Ok(mut g) = st().lock() {
