@@ -577,7 +577,7 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                     if !message.is_empty() {
                         st.status_message = message;
                     }
-                } else if !st.busy {
+                } else if !st.busy && !st.recovering {
                     st.status_ok = Some(ok);
                     if !message.is_empty() {
                         st.status_message = message;
