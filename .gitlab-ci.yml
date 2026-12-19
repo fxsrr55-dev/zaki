@@ -1,10 +1,13 @@
-# Runs the Rust tests and the TypeScript typecheck for opencode-app on merge requests only, and only when
-# the MR touches the app or this file. No second run on main after the merge: the MR pipeline already
-# tested the change.
+# CI for OpenCode Infinite: MR tests and the legacy Electron desktop build (Windows exe, Linux AppImage).
 #
-# Both jobs carry the `selfhosted` tag so the project's own runner picks them up instead of the shared
-# ones: the shared pool's monthly minutes run out and every pipeline then fails with
-# `ci_quota_exceeded` before it starts, which reads like a broken test suite but is only a spent quota.
+# The Electron desktop exists up to tag v2.66.1; main has carried the Rune desktop since 2.67.0.
+# Electron build jobs therefore archive ELECTRON_SOURCE_REF (default v2.66.1) into electron-src/,
+# overlay ci/build-native.ts, and build from there. Override ELECTRON_SOURCE_REF in the pipeline
+# variables to build another Electron ref.
+#
+# The builder image `opencode-infinite-builder:amd64` is built once on the selfhosted runner from ci/:
+#   cd ci && DOCKER_BUILDKIT=0 docker build -t opencode-infinite-builder:amd64 -f Dockerfile.builder .
+# Build jobs are build-only: artifacts stay under dist/release/ for two weeks; nothing is published.
 workflow:
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
@@ -13,16 +16,24 @@ workflow:
         - .gitlab-ci.yml
         - opencode-infinite.sh
         - OpenCode Infinite.bat
+        - ci/**/*
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
+    - if: $CI_PIPELINE_SOURCE == "web"
     - when: never
 
 stages:
   - test
+  - build
+
+# --- tests (merge requests only) ---------------------------------------------------------------------------
 
 "cargo test":
   stage: test
   image: rust:1.100-bookworm
   tags:
     - selfhosted
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   variables:
     # GitLab only caches paths inside the project dir; the image's /usr/local/cargo was never saved.
     CARGO_HOME: $CI_PROJECT_DIR/.cargo-home
@@ -46,6 +57,8 @@ typecheck:
   image: oven/bun:1.4.4
   tags:
     - selfhosted
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   cache:
     key: bun
     paths:
@@ -63,5 +76,57 @@ launcher-syntax:
   image: bash:5
   tags:
     - selfhosted
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   script:
     - bash -n opencode-infinite.sh
+
+# --- Electron desktop builds (x64 artifacts, emulated on the arm64 runner) ----------------------------------
+
+.electron-build:
+  stage: build
+  image: opencode-infinite-builder:amd64
+  tags:
+    - selfhosted
+  # One emulated build at a time: 2 cores, one disk.
+  resource_group: electron-build
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
+    - if: $CI_PIPELINE_SOURCE == "web"
+  variables:
+    OPENCODE_CHANNEL: prod
+    ELECTRON_SOURCE_REF: v2.66.1
+  before_script:
+    - VERSION="${CI_COMMIT_TAG#v}"
+    - VERSION="${VERSION:-${RELEASE_VERSION:-0.0.0-dev}}"
+    - echo "building Electron $CI_JOB_NAME for $VERSION from ${ELECTRON_SOURCE_REF}"
+  artifacts:
+    expire_in: 2 weeks
+    paths:
+      - dist/release/
+  after_script:
+    # Keep the runner's /builds volume from filling up between runs. The job container can't prune
+    # host Docker images/volumes; build-electron.sh already cleans the workspace on exit too.
+    - rm -rf electron-src opencode-app/node_modules opencode-app/packages/*/node_modules
+      opencode-app/packages/*/*/node_modules opencode-app/dist opencode-app/packages/*/.cache
+      opencode-app/.cache opencode-app/packages/cli/dist opencode-app/packages/desktop/dist
+      opencode-app/packages/desktop/out opencode-app/packages/desktop/resources/native
+      opencode-app/packages/desktop/resources/bin opencode-app/packages/desktop/resources/tor
+      opencode-app/packages/desktop/resources/opencode-cli opencode-app/packages/desktop/resources/opencode-cli.exe
+      opencode-app/packages/desktop/resources/opencode-cli.version
+      dist/desktop /tmp/cargo-linux /tmp/cargo-win /tmp/eb-cache /tmp/bun-cache /tmp/win-app /tmp/cargo-home || true
+    - df -h / | tail -n 1 || true
+
+"electron:linux-x64":
+  extends: .electron-build
+  script:
+    - bash ci/prepare-electron-source.sh
+    - mkdir -p dist/release
+    - bash ci/build-electron.sh linux-x64 "$VERSION" "$CI_PROJECT_DIR/electron-src" "$CI_PROJECT_DIR/dist/release"
+
+"electron:windows-x64":
+  extends: .electron-build
+  script:
+    - bash ci/prepare-electron-source.sh
+    - mkdir -p dist/release
+    - bash ci/build-electron.sh windows-x64 "$VERSION" "$CI_PROJECT_DIR/electron-src" "$CI_PROJECT_DIR/dist/release"
