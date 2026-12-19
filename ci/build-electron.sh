@@ -80,7 +80,35 @@ stage_helpers() { # $1 = linux | windows
 }
 
 build_cli() { # $1 = OPENCODE_TARGET (the -baseline variant the desktop bundles)
-  ( cd "$app/packages/cli" && OPENCODE_TARGET="$1" bun run build )
+  # --skip-install: script/build.ts otherwise runs `bun install --os=* --cpu=* --libc=*`, which
+  # pulls every platform's optional binaries (tens of GB) into the workspace. The frozen install
+  # already has the host target's binaries; target extras are staged separately when cross-building.
+  ( cd "$app/packages/cli" && OPENCODE_TARGET="$1" bun script/build.ts --skip-install )
+}
+
+# Cross-building the Windows CLI from Linux needs the win32-x64 optional binaries for the two
+# native packages build.ts embeds; fetch just them instead of reinstalling the whole workspace
+# with --os=win32 (which also pulls large optional packages for every other dependency).
+WINDOWS_NODE_PACKAGES=(
+  "@opencode/pty-win32-x64|0.6.1"
+  "@opentui/core-win32-x64|0.9.13"
+)
+
+stage_windows_node_packages() {
+  local hoist="$app/node_modules/.bun/node_modules"
+  local spec name ver base path
+  for spec in "${WINDOWS_NODE_PACKAGES[@]}"; do
+    name="${spec%%|*}"
+    ver="${spec##*|}"
+    path="$hoist/$name"
+    if [ ! -f "$path/package.json" ]; then
+      base="${name##*/}"
+      rm -rf "$path"
+      mkdir -p "$path"
+      curl -fsSL "https://registry.npmjs.org/${name}/-/${base}-${ver}.tgz" \
+        | tar -xz --strip-components=1 -C "$path"
+    fi
+  done
 }
 
 case "$target" in
@@ -101,6 +129,7 @@ case "$target" in
     # Native addons cross-compile to x86_64-pc-windows-msvc through cargo-xwin (clang-cl/lld-link).
     cd "$app"
     bun install --frozen-lockfile
+    stage_windows_node_packages
     build_cli windows-x64-baseline
     stage_helpers windows
     cd "$app/packages/desktop"
