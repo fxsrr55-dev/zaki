@@ -124,6 +124,9 @@ case "$target" in
     OPENCODE_TARGET=linux-x64 bunx electron-builder --linux --x64 --publish never \
       --config electron-builder.config.ts -c.linux.target=AppImage
     cp "$app/packages/desktop/dist/opencode-desktop-linux-x64.AppImage" "$out/OpenCode Infinite.AppImage"
+    if [ -f "$app/packages/desktop/dist/latest-linux.yml" ]; then
+      cp "$app/packages/desktop/dist/latest-linux.yml" "$out/latest-linux.yml"
+    fi
     ;;
   windows-x64)
     # Native addons cross-compile to x86_64-pc-windows-msvc through cargo-xwin (clang-cl/lld-link).
@@ -148,6 +151,9 @@ case "$target" in
     cp -R "$app/dist/desktop/app" /tmp/win-app
     OPENCODE_DESKTOP_APP=/tmp/win-app bun run pack
     cp "$app/dist/desktop/opencode-desktop-win-x64.exe" "$out/OpenCode Infinite.exe"
+    if [ -f "$app/packages/desktop/dist/latest.yml" ]; then
+      cp "$app/packages/desktop/dist/latest.yml" "$out/latest.yml"
+    fi
     ;;
   *)
     echo "unknown target: $target" >&2

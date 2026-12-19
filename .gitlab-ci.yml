@@ -24,6 +24,7 @@ workflow:
 stages:
   - test
   - build
+  - release
 
 # --- tests (merge requests only) ---------------------------------------------------------------------------
 
@@ -130,3 +131,18 @@ launcher-syntax:
     - bash ci/prepare-electron-source.sh
     - mkdir -p dist/release
     - bash ci/build-electron.sh windows-x64 "$VERSION" "$CI_PROJECT_DIR/electron-src" "$CI_PROJECT_DIR/dist/release"
+
+"release:electron":
+  stage: release
+  image: opencode-infinite-builder:amd64
+  tags:
+    - selfhosted
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
+  needs:
+    - job: "electron:linux-x64"
+      artifacts: true
+    - job: "electron:windows-x64"
+      artifacts: true
+  script:
+    - bash ci/publish-release.sh
