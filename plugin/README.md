@@ -23,9 +23,17 @@ OpenCode Desktop (Psychoscript GUI part, gui/plugin.toml + gui/init.js)
   └─ title bar status, Infinite side panel, commands and mode picker
 ```
 
-## One-line install and test (Windows)
+## One-line command (Windows)
 
-From a clone of the repository:
+Copy this single line into PowerShell. It clones the repository into `%TEMP%\opencode-infinite` on
+first use, then builds the sidecar, stages `wireproxy.exe` and `tor.exe`, registers the plugin and
+opens OpenCode:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command '& { $d = Join-Path $env:TEMP "opencode-infinite"; if (-not (Test-Path $d)) { git clone --depth 1 https://gitlab.com/jekooo/opencode-infinite.git $d }; Set-Location $d; & .\plugin\install.ps1 -Run }'
+```
+
+Already inside a clone of this repository? Run this one line from the repository root instead:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install.ps1 -Run
@@ -36,12 +44,6 @@ them from an installed OpenCode Rune when present, otherwise downloading checksu
 releases), adds this folder to `%USERPROFILE%\.config\opencode\opencode.json` without touching any
 other setting, and starts `opencode`. Inside a chat, run `/infinite status`, or `/infinite new-ip`
 to rotate immediately.
-
-From scratch on a new machine:
-
-```powershell
-git clone --depth 1 https://gitlab.com/jekooo/opencode-infinite.git; cd opencode-infinite; powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install.ps1 -Run
-```
 
 Options:
 
