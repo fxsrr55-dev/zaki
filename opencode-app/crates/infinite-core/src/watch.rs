@@ -150,12 +150,13 @@ const LIMIT_RETRY_MS: u64 = 180_000;
 /// Automatic retries in a row; after that only a new limit event or the person starts another.
 const LIMIT_RETRIES: u32 = 3;
 
-/// Try the rotation again later? Only while chats wait, not after a None that cut in, and a few times at most.
-fn should_retry(result: &Value, waiting: bool, retries: u32) -> bool {
+/// Try the rotation again later? Only while chats wait, not after a None that cut in, and a few
+/// times at most unless `Rotate until it works` (`forever`) is enabled.
+fn should_retry(result: &Value, waiting: bool, retries: u32, forever: bool) -> bool {
     waiting
         && result["superseded"].as_bool() != Some(true)
         && result["stopped"].as_bool() != Some(true)
-        && retries < LIMIT_RETRIES
+        && (forever || retries < LIMIT_RETRIES)
 }
 
 static WATCH_STATE: OnceLock<Mutex<WatchState>> = OnceLock::new();
@@ -433,14 +434,15 @@ fn retry_later(
     on_update: OnStatusFn,
     command_cli: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     cancel_at: u64,
+    delay_ms: u64,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
     Box::pin(async move {
         let mut waited = 0u64;
-        while waited < LIMIT_RETRY_MS {
+        while waited < delay_ms {
             if rotation_cancelled(cancel_at) || pending_is_empty() {
                 return;
             }
-            let step = (LIMIT_RETRY_MS - waited).min(500);
+            let step = (delay_ms - waited).min(500);
             tokio::time::sleep(Duration::from_millis(step)).await;
             waited += step;
         }
@@ -560,22 +562,22 @@ async fn await_rotation_turn(
                 "pending": !pending_is_empty(),
             }))
             .unwrap_or(Value::Null);
+            if decision["pause"].as_bool() == Some(true) {
+                let msg =
+                    "auto-rotate paused: 10 rotations in a row, it tries again in 3 minutes"
+                        .to_string();
+                let _ = auto_status(msg.clone(), None, None);
+                on_update(StatusEvent {
+                    rotating: false,
+                    recovering: Some(true),
+                    message: msg,
+                    ..Default::default()
+                });
+            }
             if let Some(retry_ms) = decision["retryMs"].as_f64() {
                 return RetryStep::RetryMs(retry_ms.max(100.0) as u64);
             }
             if decision["run"].as_bool() != Some(true) {
-                if decision["pause"].as_bool() == Some(true) {
-                    let msg =
-                        "auto-rotate paused: 10 rotations in a row, it tries again in 3 minutes"
-                            .to_string();
-                    let _ = auto_status(msg.clone(), Some(true), None);
-                    on_update(StatusEvent {
-                        rotating: false,
-                        recovering: Some(false),
-                        message: msg,
-                        ..Default::default()
-                    });
-                }
                 return RetryStep::Stop;
             }
             RetryStep::Proceed(is_limit_reason(why).then(RecoveryGuard::enter))
@@ -615,6 +617,18 @@ async fn trigger_rotate_async(
         if let Some(g) = rec_guard {
             g.finish();
         }
+        // Lost the lock race after `await_rotation_turn` cleared us: retry shortly instead of
+        // leaving waiting chats stuck in `pending` until another limit event arrives.
+        if !pending_is_empty() && !rotation_cancelled(cancel_at) {
+            runtime().spawn(retry_later(
+                sidecar_url,
+                restart_sidecar,
+                on_update,
+                _command_cli,
+                cancel_at,
+                2_000,
+            ));
+        }
         return;
     };
     let opts = get_options().unwrap_or(Value::Null);
@@ -640,7 +654,7 @@ async fn trigger_rotate_async(
     if r["ok"].as_bool() != Some(true) {
         let again = {
             let mut g = wst_lock();
-            let again = should_retry(&r, !pending_is_empty(), g.retries);
+            let again = should_retry(&r, !pending_is_empty(), g.retries, forever);
             if again {
                 g.retries += 1;
             }
@@ -650,7 +664,13 @@ async fn trigger_rotate_async(
             g.finish();
         }
         if again {
-            let msg = "no working address yet; waiting chats stay paused, trying again in 3 minutes".to_string();
+            let raw_msg = r["message"].as_str().unwrap_or("");
+            let msg = if r["rateLimited"].as_bool() == Some(true) && !raw_msg.is_empty() {
+                format!("{raw_msg} (retrying in 3 minutes)")
+            } else {
+                "no working address yet; waiting chats stay paused, trying again in 3 minutes"
+                    .to_string()
+            };
             let _ = auto_status(msg.clone(), None, None);
             on_update(StatusEvent {
                 rotating: false,
@@ -661,7 +681,14 @@ async fn trigger_rotate_async(
                 message: msg,
                 ip: r["ip"].as_str().map(ToOwned::to_owned),
             });
-            runtime().spawn(retry_later(sidecar_url, restart_sidecar, on_update, _command_cli, cancel_at));
+            runtime().spawn(retry_later(
+                sidecar_url,
+                restart_sidecar,
+                on_update,
+                _command_cli,
+                cancel_at,
+                LIMIT_RETRY_MS,
+            ));
         } else if !r.is_null() {
             on_update(StatusEvent {
                 rotating: false,
@@ -722,12 +749,25 @@ mod tests {
     #[test]
     fn a_failed_rotation_is_retried_only_while_chats_wait() {
         let failed = json!({ "ok": false });
-        assert!(should_retry(&failed, true, 0));
-        assert!(!should_retry(&failed, false, 0), "no chat waits");
-        assert!(!should_retry(&failed, true, LIMIT_RETRIES), "retries used up");
-        assert!(!should_retry(&json!({ "ok": false, "superseded": true }), true, 0), "None cut in");
-        assert!(!should_retry(&json!({ "ok": false, "stopped": true }), true, 0), "user stopped");
-        assert!(should_retry(&serde_json::Value::Null, true, 0), "an error result is retried too");
+        assert!(should_retry(&failed, true, 0, false));
+        assert!(!should_retry(&failed, false, 0, false), "no chat waits");
+        assert!(!should_retry(&failed, true, LIMIT_RETRIES, false), "retries used up");
+        assert!(
+            should_retry(&failed, true, LIMIT_RETRIES, true),
+            "rotateForever keeps retrying while chats wait"
+        );
+        assert!(
+            !should_retry(&json!({ "ok": false, "superseded": true }), true, 0, true),
+            "None cut in"
+        );
+        assert!(
+            !should_retry(&json!({ "ok": false, "stopped": true }), true, 0, true),
+            "user stopped"
+        );
+        assert!(
+            should_retry(&serde_json::Value::Null, true, 0, false),
+            "an error result is retried too"
+        );
     }
 
     #[test]
