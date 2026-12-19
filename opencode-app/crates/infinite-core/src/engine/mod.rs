@@ -1856,6 +1856,15 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     let rotated = net["ok"].as_bool() == Some(true);
     if !rotated {
         net["mode"] = Value::String(if before.is_empty() { "WARP".into() } else { before });
+        if net["rateLimited"].as_bool() == Some(true) {
+            if load_saved().auto_route
+                && let Some(command) = cli_command()
+                && let Some(next) = auto_next(&command).await
+            {
+                return Ok(next);
+            }
+            return Ok(net);
+        }
     }
     let Some(command) = cli_command() else {
         net["checked"] = Value::Bool(false);
@@ -1966,6 +1975,17 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
         }
         tries += 1;
         if again["ok"].as_bool() != Some(true) {
+            if again["rateLimited"].as_bool() == Some(true) {
+                net = again;
+                if load_saved().auto_route
+                    && let Some(next) = auto_next(&command).await
+                {
+                    return Ok(next);
+                }
+                net["mode"] = Value::String(load_saved().mode);
+                net["tries"] = Value::from(tries as u64);
+                return Ok(net);
+            }
             fails += 1;
             if cancellable_sleep(Duration::from_secs(1), Some(cancel_at)).await {
                 return Ok(stopped_value(load_saved().mode));
