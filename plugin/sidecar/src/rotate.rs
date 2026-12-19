@@ -31,6 +31,9 @@ pub async fn connect_mode(st: Arc<Shared>, mode: &str) -> Value {
 }
 
 async fn rotate_inner(st: Arc<Shared>, attempts: usize, mode: &str, force_new: bool) -> Value {
+    if !st.is_enabled() {
+        return json!({ "ok": false, "disabled": true, "message": "infinite is stopped" });
+    }
     if !st.begin_rotate() {
         return json!({ "ok": false, "message": "rotation already running" });
     }

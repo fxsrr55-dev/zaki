@@ -23,6 +23,7 @@ function candidatePaths(): string[] {
 
 export type Status = {
   ok: boolean
+  enabled: boolean
   mode: Mode
   active: string
   proxy: string | null
@@ -38,38 +39,69 @@ export type Status = {
 
 export type RotateResult = {
   ok: boolean
+  disabled?: boolean
   proxy?: string
   ip?: string
   tried?: number
   message: string
 }
 
+export type ModeResult = {
+  ok: boolean
+  enabled?: boolean
+  mode?: Mode
+  active?: string
+  proxy?: string | null
+  ip?: string
+  message?: string
+}
+
 export class Sidecar {
   private child: ChildProcess | null = null
   private envApplied = false
   private stopped = false
+  private starting: Promise<void> | null = null
 
   async start(): Promise<void> {
     if (await this.healthy()) {
       this.applyEnv()
       return
     }
-    const binary = candidatePaths().find((p) => existsSync(p))
-    if (!binary) {
-      throw new Error(
-        "infinite: sidecar binary not found. Build it with `cargo build --release` in sidecar/, " +
-          "or set INFINITE_SIDECAR to the executable path.",
-      )
+    if (this.starting) return this.starting
+    this.starting = this.spawnAndWait().finally(() => {
+      this.starting = null
+    })
+    return this.starting
+  }
+
+  /** Makes sure the sidecar is alive, restarting it if it crashed or was closed. */
+  async ensure(): Promise<void> {
+    if (await this.healthy()) {
+      this.applyEnv()
+      return
     }
-    this.child = spawn(binary, [], {
-      stdio: "ignore",
-      windowsHide: true,
-      detached: false,
-    })
-    this.child.on("exit", () => {
-      this.child = null
-    })
+    await this.start()
+  }
+
+  private async spawnAndWait(): Promise<void> {
     const deadline = Date.now() + 20_000
+    if (!this.child || this.child.exitCode !== null || this.child.signalCode !== null) {
+      const binary = candidatePaths().find((p) => existsSync(p))
+      if (!binary) {
+        throw new Error(
+          "infinite: sidecar binary not found. Build it with `cargo build --release` in sidecar/, " +
+            "or set INFINITE_SIDECAR to the executable path.",
+        )
+      }
+      this.child = spawn(binary, [], {
+        stdio: "ignore",
+        windowsHide: true,
+        detached: false,
+      })
+      this.child.on("exit", () => {
+        this.child = null
+      })
+    }
     while (Date.now() < deadline) {
       if (await this.healthy()) {
         this.applyEnv()
@@ -89,19 +121,33 @@ export class Sidecar {
     }
   }
 
-  status(): Promise<Status> {
+  async status(): Promise<Status> {
+    await this.ensure()
     return this.get<Status>("/status")
   }
 
-  rotate(attempts = 15): Promise<RotateResult> {
+  async rotate(attempts = 15): Promise<RotateResult> {
+    await this.ensure()
     return this.post<RotateResult>(`/rotate?attempts=${attempts}`)
   }
 
-  setMode(mode: Mode) {
-    return this.post(`/mode?mode=${mode}`)
+  async setMode(mode: Mode): Promise<ModeResult> {
+    await this.ensure()
+    return this.post<ModeResult>(`/mode?mode=${mode}`)
   }
 
-  clearBurned() {
+  async enable(): Promise<ModeResult> {
+    await this.ensure()
+    return this.post<ModeResult>("/enable")
+  }
+
+  async disable(): Promise<ModeResult> {
+    await this.ensure()
+    return this.post<ModeResult>("/disable")
+  }
+
+  async clearBurned() {
+    await this.ensure()
     return this.post("/clear-burned")
   }
 

@@ -12,13 +12,13 @@ opencode server
   └─ plugin server part (src/index.ts)
        ├─ retry hook: sees provider.free-limit, awaits rotation, retries in place
        ├─ events: session.step.failed / execution.failed rotate early
-       │          session.error rotates and auto-resumes the same session
-       ├─ /infinite: status | new-ip | auto | warp | tor | proxy | direct | forget
+       │          session.execution.failed rotates and auto-resumes the same session
+       ├─ /infinite: status | start | stop | new-ip | auto | warp | tor | proxy | direct | forget
        └─ sidecar (infinite-sidecar.exe)
             ├─ control API 127.0.0.1:18130
             └─ gate proxy 127.0.0.1:18131  <- HTTP_PROXY / HTTPS_PROXY
 opencode CLI (TUI part, src/tui.tsx)
-  └─ footer status, sidebar status, /infinite-status dialog
+  └─ footer status, right-panel status block, /infinite-status dialog
 OpenCode Desktop (Psychoscript GUI part, gui/plugin.toml + gui/init.js)
   └─ title bar status, Infinite side panel, commands and mode picker
 ```
@@ -50,6 +50,8 @@ Options:
 - `-Smoke` checks the sidecar control API and tool availability before launching.
 - `-SkipBuild` uses an existing `plugin\sidecar\bin\infinite-sidecar.exe`.
 - `-SkipRegister` only builds and stages the binaries.
+- `-NoRestart` leaves the OpenCode background service alone; by default the script restarts it so a
+  running app picks up the current plugin instead of keeping an old server in memory.
 
 The config backup is written once as `opencode.json.bak-opencode-infinite`.
 
@@ -64,9 +66,14 @@ The config backup is written once as `opencode.json.bak-opencode-infinite`.
    spent, gets a new exit, proves it through `cloudflare.com/cdn-cgi/trace`, then re-proves it
    through the real gate before committing. The hook sets `{ retry: true, delay: 0 }` and the same
    request goes out on the new exit.
-4. If retries are exhausted and the limit lands as a terminal `session.error`, the event
+4. If retries are exhausted and the limit lands as a terminal `session.execution.failed`, the event
    subscription rotates again and sends the resume prompt to the same session.
 5. Spent exits are kept in the state file (up to 200) and skipped on later rotations.
+6. `/infinite stop` calls `POST /disable`: it marks recovery stopped, drops the route, stops the
+   helper tunnels and makes the server answer `provider.free-limit` normally instead of retrying.
+   `/infinite start` calls `POST /enable`, switches back to AUTO when stopped and picks a route if
+   none is live. If the sidecar dies, the server part's watchdog restarts it and re-applies the
+   gate environment, so `/infinite` commands do not keep failing with `ECONNREFUSED`.
 
 ## Modes
 
@@ -93,13 +100,23 @@ The config backup is written once as `opencode.json.bak-opencode-infinite`.
 
 ### CLI
 
-- Footer `home.footer.status` and `sidebar.footer`: `infinite <MODE>[:<ENGINE>] <exit-ip>`.
+- Right panel (session sidebar, `sidebar.content`): an **Infinite** block at the top with `active`
+  or `rotating...`, `MODE (ENGINE)`, `exit <ip>`, `spent <n>`; when stopped it shows
+  `stopped - direct` and `/infinite start`. Toggle the sidebar with the session sidebar shortcut
+  (`<leader>b` by default) when the terminal is narrow.
+- Home footer `home.footer.status`: compact `infinite <MODE>[:<ENGINE>] <exit-ip>` or
+  `infinite stopped`.
 - `/infinite-status` opens a status dialog.
 - `/infinite` server command works in any chat:
-  - `/infinite` or `/infinite status`: mode, route engine, exit, proxy, tool availability, spent count
+  - `/infinite` or `/infinite status`: enabled/stopped, mode, route engine, exit, proxy, tool
+    availability, spent count
+  - `/infinite start`: enable automatic recovery (AUTO when stopped) and establish an exit if none
+    is live
+  - `/infinite stop` (or `/infinite off`): disable automatic recovery, drop the route and stop
+    helper tunnels; direct connection resumes
   - `/infinite new-ip`: rotate now on the current mode
   - `/infinite on` / `/infinite auto`: AUTO
-  - `/infinite off` / `/infinite direct`: DIRECT (stops helper tunnels)
+  - `/infinite direct`: DIRECT (stops helper tunnels, keeps recovery enabled)
   - `/infinite warp`: WARP (built-in wireproxy tunnel, app fallback)
   - `/infinite tor`: TOR
   - `/infinite proxy`: PROXY
@@ -107,9 +124,9 @@ The config backup is written once as `opencode.json.bak-opencode-infinite`.
 
 ### Desktop
 
-- Title bar item: `infinite <MODE>[:<ENGINE>] <exit-ip or rotating>`; clicking opens the panel.
-- Infinite side panel: mode, route engine, exit, proxy, spent exits, WARP/Tor availability, and
-  buttons Rotate now, Auto, WARP, Tor, Proxies, Direct, Refresh.
+- Title bar item: `infinite <MODE>[:<ENGINE>] <exit-ip or rotating>` or `infinite stopped`.
+- Infinite side panel: enabled/stopped, mode, route engine, exit, proxy, spent exits, WARP/Tor
+  availability, and buttons Start, Stop, Rotate now, Auto, WARP, Tor, Proxies, Direct, Refresh.
 - Commands: `Infinite: status`, `Infinite: rotate exit IP now`, `Infinite: set mode`.
 - GUI half is CommonJS Psychoscript (`gui/init.js`, `entry = "init.js"` in `gui/plugin.toml`), as
   required by the Desktop plugin contract.
@@ -131,18 +148,20 @@ The sidecar control API:
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/status` | requested mode, active engine, route, exit IP, spent count, availability |
-| POST | `/rotate?attempts=N[&mode=...]` | find and apply a new exit |
-| POST | `/mode?mode=AUTO\|WARP\|TOR\|PROXY\|DIRECT` | switch mode; WARP/TOR establish a route |
+| GET | `/status` | enabled flag, requested mode, active engine, route, exit IP, spent count, availability |
+| POST | `/rotate?attempts=N[&mode=...]` | find and apply a new exit (refused while stopped) |
+| POST | `/mode?mode=AUTO\|WARP\|TOR\|PROXY\|DIRECT` | switch mode; WARP/TOR establish a route; non-DIRECT modes enable recovery |
+| POST | `/enable` | enable recovery; a stopped session returns in AUTO |
+| POST | `/disable` | disable recovery, drop the route and stop helper tunnels |
 | POST | `/clear-burned` | forget spent exits |
-| POST | `/stop` | stop helper processes and the sidecar |
+| POST | `/stop` | shut down helper processes and the sidecar process itself |
 
 ## State and logs
 
 `%APPDATA%\opencode-infinite-plugin\` on Windows (`~/.config/opencode-infinite-plugin/` elsewhere,
 `INFINITE_STATE_DIR` overrides):
 
-- `state.json`: requested mode, active route, spent exits
+- `state.json`: enabled/stopped flag, requested mode, active route, spent exits
 - `warp-direct.json`, `warp-direct.conf`, `warp-direct.log`: WARP profile, wireproxy config, log
 - `tor/`: `torrc`, Tor data directory, `tor.log`, control cookie
 

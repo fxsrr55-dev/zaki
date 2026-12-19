@@ -30,7 +30,8 @@ Verify a download against `SHA256SUMS` before running it.
 
 The plugin is a standalone package inside this repository: it rotates the exit through the built-in
 WARP tunnel, Tor or public proxies, auto-retries the same request on `provider.free-limit`, and
-exposes `/infinite status | new-ip | auto | warp | tor | proxy | direct | forget`. See
+exposes `/infinite status | start | stop | new-ip | auto | warp | tor | proxy | direct | forget`,
+with a live status block in the terminal's right sidebar. See
 [`plugin/README.md`](plugin/README.md).
 
 ## What's new in 2.67.0

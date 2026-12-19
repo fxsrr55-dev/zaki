@@ -1,10 +1,11 @@
 import { Plugin } from "@opencode/plugin/tui"
-import { createSignal, onCleanup } from "solid-js"
+import { Show, createSignal, onCleanup } from "solid-js"
 
 const CONTROL = "http://127.0.0.1:18130"
 
 type Status = {
   ok: boolean
+  enabled: boolean
   mode: string
   active: string
   ip: string
@@ -28,6 +29,7 @@ async function fetchStatus(): Promise<Status | null> {
 
 function label(status: Status | null): string {
   if (!status) return "infinite: sidecar down"
+  if (!status.enabled) return "infinite stopped"
   const ip = status.ip || "direct"
   const engine = status.active && status.active !== status.mode ? `:${status.active}` : ""
   const mode = status.rotating ? `${status.mode}${engine} rotating` : `${status.mode}${engine}`
@@ -49,9 +51,41 @@ export default Plugin.define({
       render: () => <text fg={status() ? context.theme.text.base : context.theme.text.weak}>{label(status())}</text>,
     })
 
+    // The session sidebar is the terminal's right panel. Prepend a small block so the live
+    // Infinite state is visible there without opening a dialog.
     context.ui.slot({
-      append: "sidebar.footer",
-      render: () => <text fg={status() ? context.theme.text.base : context.theme.text.weak}>{label(status())}</text>,
+      prepend: "sidebar.content",
+      render: () => (
+        <box>
+          <text fg={context.theme.text.base}>
+            <b>Infinite</b>
+          </text>
+          <Show
+            when={status()}
+            fallback={<text fg={context.theme.text.weak}>sidecar down</text>}
+          >
+            {(s) => (
+              <Show
+                when={s().enabled}
+                fallback={
+                  <>
+                    <text fg={context.theme.text.muted}>stopped - direct</text>
+                    <text fg={context.theme.text.weak}>/infinite start</text>
+                  </>
+                }
+              >
+                <text fg={context.theme.text.muted}>{s().rotating ? "rotating..." : "active"}</text>
+                <text fg={context.theme.text.muted}>
+                  {s().mode}
+                  {s().active && s().active !== s().mode ? ` (${s().active})` : ""}
+                </text>
+                <text fg={context.theme.text.muted}>exit {s().ip || "direct"}</text>
+                <text fg={context.theme.text.weak}>spent {s().burned}</text>
+              </Show>
+            )}
+          </Show>
+        </box>
+      ),
     })
 
     context.keymap.layer(() => ({
@@ -72,6 +106,7 @@ export default Plugin.define({
             await context.ui.dialog.alert({
               title: "OpenCode Infinite",
               message: [
+                `enabled: ${s.enabled ? "yes" : "no (stopped)"}`,
                 `mode: ${s.mode}`,
                 `route: ${s.active || "(none)"}`,
                 `exit: ${s.ip || "(direct)"}`,

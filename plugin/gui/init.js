@@ -48,6 +48,24 @@ module.exports = plugin.defineWindow((ctx) => {
         });
     };
 
+    const start = () => {
+        task.spawn(async () => {
+            await fetch(`${CONTROL}/enable`, { method: "POST" }).catch(() => {});
+            const s = await fetchStatus();
+            if (s && !s.active) {
+                await fetch(`${CONTROL}/rotate?attempts=20`, { method: "POST" }).catch(() => {});
+            }
+            load();
+        });
+    };
+
+    const stop = () => {
+        task.spawn(async () => {
+            await fetch(`${CONTROL}/disable`, { method: "POST" }).catch(() => {});
+            load();
+        });
+    };
+
     load();
     const timer = setInterval(load, 5000);
     ctx.AddCommand({
@@ -89,6 +107,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const summary = () => {
         const s = state.status;
         if (!s) return "infinite offline";
+        if (!s.enabled) return "infinite stopped";
         const engine = s.active && s.active !== s.mode ? `:${s.active}` : "";
         return `infinite ${s.mode}${engine} ${s.rotating ? "rotating" : s.ip || "direct"}`;
     };
@@ -112,6 +131,9 @@ module.exports = plugin.defineWindow((ctx) => {
                     ui.text("OpenCode Infinite", { size: 16, weight: "semibold" }),
                     ...(s
                         ? [
+                              ui.text(`Enabled: ${s.enabled ? "yes" : "no (stopped)"}`, {
+                                  color: s.enabled ? "status-success" : "status-warning",
+                              }),
                               ui.text(`Mode: ${s.mode}`, { color: "text-base" }),
                               ui.text(`Route: ${s.active || "(none)"}`, { color: "text-base" }),
                               ui.text(`Exit: ${s.ip || "(direct)"}`, { color: "text-base" }),
@@ -132,6 +154,8 @@ module.exports = plugin.defineWindow((ctx) => {
                               }),
                           ]),
                     ui.frame({ direction: "row", gap: 8 }, [
+                        ui.button({ text: "Start", size: "small", onPress: start }),
+                        ui.button({ text: "Stop", size: "small", onPress: stop }),
                         ui.button({ text: "Rotate now", size: "small", onPress: rotate }),
                         ui.button({ text: "Auto", size: "small", onPress: () => setMode("AUTO") }),
                         ui.button({ text: "WARP", size: "small", onPress: () => setMode("WARP") }),

@@ -16,7 +16,8 @@ param(
     [switch]$Run,
     [switch]$Smoke,
     [switch]$SkipBuild,
-    [switch]$SkipRegister
+    [switch]$SkipRegister,
+    [switch]$NoRestart
 )
 
 $ErrorActionPreference = 'Stop'
@@ -208,6 +209,22 @@ function Register-Plugin {
     }
 }
 
+function Restart-BackgroundService {
+    $opencode = Get-Command opencode -ErrorAction SilentlyContinue
+    if (-not $opencode) { return }
+    $previous = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    & $opencode.Source service status *> $null
+    $running = ($LASTEXITCODE -eq 0)
+    $ErrorActionPreference = $previous
+    if (-not $running) { return }
+    Step 'Restarting the OpenCode background service so it loads the current plugin'
+    & $opencode.Source service restart *> $null
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host 'warning: opencode service restart failed; restart OpenCode manually.' -ForegroundColor Yellow
+    }
+}
+
 function Invoke-Smoke {
     Step 'Smoke test: starting sidecar with a temporary state directory'
     $tmp = Join-Path $env:TEMP ('oc-infinite-smoke-' + [guid]::NewGuid().ToString('N'))
@@ -239,6 +256,7 @@ Install-Sidecar
 Install-Wireproxy
 Install-Tor
 if (-not $SkipRegister) { Register-Plugin }
+if (-not $NoRestart -and (-not $SkipRegister -or $Run)) { Restart-BackgroundService }
 if ($Smoke) { Invoke-Smoke }
 
 Write-Host ''

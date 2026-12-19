@@ -18,6 +18,7 @@ pub struct Snapshot {
 
 #[derive(Default)]
 pub struct Inner {
+    pub enabled: bool,
     pub mode: String,
     pub active: String,
     pub proxy: Option<String>,
@@ -60,11 +61,13 @@ impl Shared {
     pub fn load() -> std::sync::Arc<Self> {
         let path = state_dir().join("state.json");
         let mut inner = Inner {
+            enabled: true,
             mode: "AUTO".into(),
             ..Inner::default()
         };
         if let Ok(text) = std::fs::read_to_string(&path) {
             if let Ok(v) = serde_json::from_str::<Value>(&text) {
+                inner.enabled = v["enabled"].as_bool().unwrap_or(true);
                 inner.mode = v["mode"]
                     .as_str()
                     .and_then(valid_mode)
@@ -83,7 +86,12 @@ impl Shared {
                             .collect()
                     })
                     .unwrap_or_default();
-                if inner.mode == "DIRECT" {
+                if !inner.enabled {
+                    inner.mode = "DIRECT".into();
+                    inner.active.clear();
+                    inner.proxy = None;
+                    inner.ip.clear();
+                } else if inner.mode == "DIRECT" {
                     inner.active.clear();
                     inner.proxy = None;
                     inner.ip.clear();
@@ -110,6 +118,7 @@ impl Shared {
             let _ = std::fs::create_dir_all(dir);
         }
         let v = json!({
+            "enabled": inner.enabled,
             "mode": inner.mode,
             "active": inner.active,
             "proxy": inner.proxy,
@@ -224,14 +233,66 @@ impl Shared {
                 g.proxy = None;
                 g.ip.clear();
             }
+            if mode != "DIRECT" {
+                g.enabled = true;
+            }
             g.mode = mode.clone();
             self.save(&g);
             return json!({
                 "ok": true,
+                "enabled": g.enabled,
                 "mode": g.mode,
                 "active": g.active,
                 "proxy": g.proxy,
                 "ip": g.ip,
+            });
+        }
+        json!({ "ok": false, "message": "state lock poisoned" })
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.inner.lock().map(|g| g.enabled).unwrap_or(false)
+    }
+
+    /// `/infinite start`: turn automatic recovery on. A stopped session comes back in AUTO mode;
+    /// an already active mode is kept.
+    pub fn enable(&self) -> Value {
+        if let Ok(mut g) = self.inner.lock() {
+            g.enabled = true;
+            if g.mode == "DIRECT" {
+                g.mode = "AUTO".into();
+            }
+            self.save(&g);
+            return json!({
+                "ok": true,
+                "enabled": true,
+                "mode": g.mode,
+                "active": g.active,
+                "proxy": g.proxy,
+                "ip": g.ip,
+                "message": "infinite started",
+            });
+        }
+        json!({ "ok": false, "message": "state lock poisoned" })
+    }
+
+    /// `/infinite stop`: turn automatic recovery off and drop the live route.
+    pub fn disable(&self) -> Value {
+        if let Ok(mut g) = self.inner.lock() {
+            g.enabled = false;
+            g.mode = "DIRECT".into();
+            g.active.clear();
+            g.proxy = None;
+            g.ip.clear();
+            self.save(&g);
+            return json!({
+                "ok": true,
+                "enabled": false,
+                "mode": "DIRECT",
+                "active": "",
+                "proxy": null,
+                "ip": "",
+                "message": "infinite stopped",
             });
         }
         json!({ "ok": false, "message": "state lock poisoned" })
@@ -273,6 +334,7 @@ impl Shared {
         };
         json!({
             "ok": true,
+            "enabled": g.enabled,
             "mode": g.mode,
             "active": g.active,
             "proxy": g.proxy,

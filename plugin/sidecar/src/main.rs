@@ -1,8 +1,9 @@
 //! Control API for the OpenCode plugin, plus the forward-proxy gate it points traffic at.
 //!
-//! GET /status current mode, active route engine, exit ip, burn count, tool availability
+//! GET /status enabled flag, mode, active route engine, exit ip, burn count, tool availability
 //! POST /rotate?attempts=N[&mode=...] find and apply a new exit
 //! POST /mode?mode=AUTO|WARP|TOR|PROXY|DIRECT switch mode and, for WARP/TOR, establish a route
+//! POST /enable turn automatic recovery on (stopped -> AUTO); POST /disable stop it and drop the route
 //! POST /clear-burned forget spent exits
 //! POST /stop shut helper processes and the sidecar down
 
@@ -138,13 +139,16 @@ async fn handle(mut sock: TcpStream, st: Arc<state::Shared>) -> std::io::Result<
                 }
                 "PROXY" | "AUTO" => st.set_mode(&mode),
                 "DIRECT" => {
-                    warp_direct::stop().await;
-                    tor::stop().await;
-                    warp::disconnect().await;
+                    stop_tunnels().await;
                     st.set_mode("DIRECT")
                 }
                 _ => json!({ "ok": false, "message": "mode must be AUTO, WARP, TOR, PROXY or DIRECT" }),
             }
+        }
+        ("POST", "/enable") => st.enable(),
+        ("POST", "/disable") => {
+            stop_tunnels().await;
+            st.disable()
         }
         ("POST", "/clear-burned") => st.clear_burned(),
         _ => json!({ "ok": false, "message": "not found" }),
@@ -156,6 +160,12 @@ async fn handle(mut sock: TcpStream, st: Arc<state::Shared>) -> std::io::Result<
         500
     };
     respond(&mut sock, status, &result).await
+}
+
+async fn stop_tunnels() {
+    warp_direct::stop().await;
+    tor::stop().await;
+    warp::disconnect().await;
 }
 
 async fn respond(sock: &mut TcpStream, status: u16, body: &Value) -> std::io::Result<()> {
