@@ -30,7 +30,7 @@ first use, then builds the sidecar, stages `wireproxy.exe` and `tor.exe`, regist
 opens OpenCode:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command '& { $d = Join-Path $env:TEMP "opencode-infinite"; if (-not (Test-Path $d)) { git clone --depth 1 https://gitlab.com/jekooo/opencode-infinite.git $d }; Set-Location $d; & .\plugin\install.ps1 -Run }'
+powershell -NoProfile -ExecutionPolicy Bypass -Command '& { $d = Join-Path $env:TEMP "opencode-infinite"; if (-not (Test-Path $d)) { git clone --depth 1 https://gitlab.com/jekooo/opencode-infinite.git $d } else { git -C $d pull --ff-only --quiet }; Set-Location $d; & .\plugin\install.ps1 -Run }'
 ```
 
 Already inside a clone of this repository? Run this one line from the repository root instead:
