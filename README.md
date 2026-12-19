@@ -24,8 +24,14 @@ Both versions talk to the same CLI sidecar and use the same connection modes, so
 | The legacy Electron app (last release: 2.66.1) | **Electron desktop**, run [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.1/OpenCode-Infinite.exe) |
 | A single file that runs in a terminal | [OpenCode Infinite.bat](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/OpenCode%20Infinite.bat?inline=false) on Windows or [opencode-infinite.sh](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/opencode-infinite.sh?inline=false) on Linux |
 | To continue a chat after a free-tier limit | either desktop with **Auto** enabled |
+| To use the same recovery engine inside normal OpenCode (CLI/TUI + Desktop) | the plugin in [`plugin/`](plugin/README.md): `powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install.ps1 -Run` |
 
 Verify a download against `SHA256SUMS` before running it.
+
+The plugin is a standalone package inside this repository: it rotates the exit through the built-in
+WARP tunnel, Tor or public proxies, auto-retries the same request on `provider.free-limit`, and
+exposes `/infinite status | new-ip | auto | warp | tor | proxy | direct | forget`. See
+[`plugin/README.md`](plugin/README.md).
 
 ## What's new in 2.67.0
 
