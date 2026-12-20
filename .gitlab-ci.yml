@@ -97,6 +97,11 @@ launcher-syntax:
   variables:
     OPENCODE_CHANNEL: prod
     ELECTRON_SOURCE_REF: v2.66.1
+    # Persistent caches (GitLab cache below) so the next build skips downloads/crate fetches.
+    CARGO_HOME: $CI_PROJECT_DIR/.cache/cargo
+    BUN_INSTALL_CACHE_DIR: $CI_PROJECT_DIR/.cache/bun
+    ELECTRON_BUILDER_CACHE: $CI_PROJECT_DIR/.cache/electron-builder
+    XWIN_CACHE_DIR: $CI_PROJECT_DIR/.cache/xwin
   before_script:
     - VERSION="${CI_COMMIT_TAG#v}"
     - VERSION="${VERSION:-${RELEASE_VERSION:-0.0.0-dev}}"
@@ -120,6 +125,12 @@ launcher-syntax:
 
 "electron:linux-x64":
   extends: .electron-build
+  cache:
+    key: electron-linux-x64
+    paths:
+      - .cache/cargo
+      - .cache/bun
+      - .cache/electron-builder
   script:
     - bash ci/prepare-electron-source.sh
     - mkdir -p dist/release
@@ -127,6 +138,13 @@ launcher-syntax:
 
 "electron:windows-x64":
   extends: .electron-build
+  cache:
+    key: electron-windows-x64
+    paths:
+      - .cache/cargo
+      - .cache/bun
+      - .cache/electron-builder
+      - .cache/xwin
   script:
     - bash ci/prepare-electron-source.sh
     - mkdir -p dist/release
@@ -146,3 +164,8 @@ launcher-syntax:
       artifacts: true
   script:
     - bash ci/publish-release.sh
+  after_script:
+    # Release artifacts are uploaded and manifests committed; drop the downloaded
+    # installers from the runner's workspace so nothing lingers on disk.
+    - rm -rf dist/release electron-src || true
+    - df -h / | tail -n 1 || true

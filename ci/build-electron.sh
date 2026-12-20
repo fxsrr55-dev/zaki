@@ -13,9 +13,9 @@ app="$src/opencode-app"
 export OPENCODE_CHANNEL=prod
 export OPENCODE_VERSION="$version"
 export NODE_OPTIONS=--max-old-space-size=6144
-export ELECTRON_BUILDER_CACHE=/tmp/eb-cache
-export BUN_INSTALL_CACHE_DIR=/tmp/bun-cache
-export CARGO_BUILD_JOBS=2
+export ELECTRON_BUILDER_CACHE="${ELECTRON_BUILDER_CACHE:-/tmp/eb-cache}"
+export BUN_INSTALL_CACHE_DIR="${BUN_INSTALL_CACHE_DIR:-/tmp/bun-cache}"
+export CARGO_BUILD_JOBS=1
 export WINEPREFIX=/tmp/wineprefix
 export WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree,mshtml="
@@ -139,7 +139,7 @@ case "$target" in
     export OPENCODE_TARGET=windows-x64
     export OPENCODE_NATIVE_TARGET=x86_64-pc-windows-msvc
     export CARGO_TARGET_DIR=/tmp/cargo-win
-    export XWIN_CACHE_DIR=/tmp/xwin
+    export XWIN_CACHE_DIR="${XWIN_CACHE_DIR:-/tmp/xwin}"
     bun run build
     # electron-builder packages the win-x64 optional bindings (ffi-rs, node-pty, ffi preview);
     # switch node_modules to the windows set after the linux-hosted build step.
