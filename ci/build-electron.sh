@@ -113,7 +113,7 @@ WINDOWS_NODE_PACKAGES=(
 
 stage_windows_node_packages() {
   local hoist="$app/node_modules/.bun/node_modules"
-  local spec name ver base path
+  local spec name ver base path scope
   for spec in "${WINDOWS_NODE_PACKAGES[@]}"; do
     name="${spec%%|*}"
     ver="${spec##*|}"
@@ -125,6 +125,10 @@ stage_windows_node_packages() {
       curl -fsSL "https://registry.npmjs.org/${name}/-/${base}-${ver}.tgz" \
         | tar -xz --strip-components=1 -C "$path"
     fi
+    # Bun.build resolves bare imports from node_modules root, not from .bun/node_modules.
+    scope="${name%%/*}"
+    mkdir -p "$app/node_modules/$scope"
+    ln -sfn "$path" "$app/node_modules/$name"
   done
 }
 
