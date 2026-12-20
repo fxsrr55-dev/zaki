@@ -89,6 +89,8 @@ launcher-syntax:
   image: opencode-infinite-builder:amd64
   tags:
     - selfhosted
+  # qemu-emulated x64 builds on arm64 take hours, not minutes.
+  timeout: 10 hours
   # One emulated build at a time: 2 cores, one disk.
   resource_group: electron-build
   rules:
@@ -155,6 +157,7 @@ launcher-syntax:
   image: opencode-infinite-builder:amd64
   tags:
     - selfhosted
+  timeout: 2 hours
   rules:
     - if: $CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/
   needs:
