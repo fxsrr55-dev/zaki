@@ -137,7 +137,12 @@ case "$target" in
     # AppImage only: skip the deb/rpm targets pack.ts would also run.
     OPENCODE_TARGET=linux-x64 bunx electron-builder --linux --x64 --publish never \
       --config electron-builder.config.ts -c.linux.target=AppImage
-    cp "$app/packages/desktop/dist/opencode-desktop-linux-x64.AppImage" "$out/OpenCode Infinite.AppImage"
+    appimage=$(ls "$app"/packages/desktop/dist/opencode-desktop-linux-*.AppImage 2>/dev/null | head -n 1 || true)
+    if [ -z "$appimage" ]; then
+      echo "ERROR: electron-builder did not produce an AppImage" >&2
+      exit 1
+    fi
+    cp "$appimage" "$out/OpenCode Infinite.AppImage"
     if [ -f "$app/packages/desktop/dist/latest-linux.yml" ]; then
       cp "$app/packages/desktop/dist/latest-linux.yml" "$out/latest-linux.yml"
     fi
