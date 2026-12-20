@@ -106,6 +106,9 @@ build_cli() { # $1 = OPENCODE_TARGET (the -baseline variant the desktop bundles)
 WINDOWS_NODE_PACKAGES=(
   "@opencode/pty-win32-x64|0.6.1"
   "@opentui/core-win32-x64|0.9.13"
+  "@number0/iroh-win32-x64-msvc|1.2.0"
+  "@parcel/watcher-win32-x64|2.5.1"
+  "@ff-labs/fff-bin-win32-x64|0.10.5"
 )
 
 stage_windows_node_packages() {
