@@ -16,6 +16,11 @@ export NODE_OPTIONS=--max-old-space-size=6144
 export ELECTRON_BUILDER_CACHE="${ELECTRON_BUILDER_CACHE:-/tmp/eb-cache}"
 export BUN_INSTALL_CACHE_DIR="${BUN_INSTALL_CACHE_DIR:-/tmp/bun-cache}"
 export CARGO_BUILD_JOBS=1
+# qemu-emulated rustc is slow and memory-hungry: thin LTO + 16 codegen units on zbus ended in
+# "Cannot allocate memory (os error 12)". Serial codegen and no LTO keep the build inside RAM.
+export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-false}"
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
+export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-1}"
 export WINEPREFIX=/tmp/wineprefix
 export WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree,mshtml="
