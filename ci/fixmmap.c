@@ -38,6 +38,8 @@ static uintptr_t reserve(size_t len) {
 
 static void *mmap_impl(void *addr, size_t len, int prot, int flags, int fd, off_t off, int is64) {
   init_real();
+  // Keep explicit benign hints (linker -T, ld.so, mmap with a caller-chosen address when free):
+  // honour them and only fall back to the low bump region when the kernel returns a high address.
 #ifdef MAP_FIXED_NOREPLACE
   if (flags & (MAP_FIXED | MAP_FIXED_NOREPLACE)) {
 #else
@@ -52,7 +54,12 @@ static void *mmap_impl(void *addr, size_t len, int prot, int flags, int fd, off_
                 : real_mmap(addr, len, prot, flags, fd, off);
   }
 #endif
-  (void)addr;
+  if (addr != NULL) {
+    void *p = is64 ? real_mmap64(addr, len, prot, flags, fd, off)
+                   : real_mmap(addr, len, prot, flags, fd, off);
+    if (p != MAP_FAILED && (uintptr_t)p < LOW_LIMIT) return p;
+    if (p != MAP_FAILED) munmap(p, len);
+  }
   for (int i = 0; i < 1024; i++) {
     uintptr_t candidate = reserve(len);
     if (candidate + len >= BUMP_LIMIT) break;
