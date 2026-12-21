@@ -1,19 +1,21 @@
 # Electron version
 
-The classic desktop is an Electron app: the OpenCode window is Chromium, wrapped by `packages/desktop`. It ships with its own installer and, on Windows and Linux, with the terminal launchers that do the same job in a console.
+Electron is archived. The current source tree uses `packages/desktop` for Rune. It ships with its own installer and, on Windows and Linux, with the terminal launchers that do the same job in a console.
 
-- Current desktop: **2.66.1**, published in release **v2.66.1**.
-- Windows: `OpenCode-Infinite-Desktop.exe` (293 MB), a one-click installer.
-- Linux: `opencode-desktop-linux-x86_64.AppImage`, one file that runs as it is.
-- macOS: the last build is 2.2.32 (release v2.60.31); a new one needs a Mac to compile.
+- Last Windows desktop: **2.66.1**, published in release **v2.66.1**.
+- Windows: `OpenCode-Infinite.exe`, a one-click installer.
+- Linux: `OpenCode-Infinite.AppImage`, one file that runs as it is.
+- macOS: the old registry links are unavailable.
 
 Looking for the native shell instead? See [Rune](rune.md).
 
 ## Install
 
+Use the [archived downloads and checksums](../../README.md#earlier-desktop-releases) for Windows 2.66.1 and Linux 2.65.0.
+
 ### Windows
 
-`OpenCode-Infinite-Desktop.exe` installs the app. It needs no terminal, no Cloudflare WARP app, no WireGuard and no administrator rights. The installer is not Authenticode-signed, so SmartScreen may warn; check the SHA-256 before choosing **More info › Run anyway**.
+`OpenCode-Infinite.exe` installs the app. It needs no terminal, no Cloudflare WARP app, no WireGuard and no administrator rights. The installer is not Authenticode-signed, so SmartScreen may warn; check the SHA-256 before choosing **More info › Run anyway**.
 
 1. Install and open it.
 2. Use the bottom bar: **Auto**, **None**, **Advanced**, **Status**, **Change IP**, **Auto-rotate**, **Settings**.
@@ -22,21 +24,11 @@ Looking for the native shell instead? See [Rune](rune.md).
 ### Linux
 
 ```bash
-chmod +x opencode-desktop-linux-x86_64.AppImage
-./opencode-desktop-linux-x86_64.AppImage
+chmod +x OpenCode-Infinite.AppImage
+./OpenCode-Infinite.AppImage
 ```
 
 The AppImage is x64 only and updates itself from `latest-linux.yml`. They use the system `warp-cli`, `tor` and `wg-quick` when those modes are selected; the built-in WARP tunnel needs no driver. A missing prerequisite is reported, never silently replaced by a route you did not pick.
-
-### macOS
-
-`opencode-desktop-mac-arm64.app.tar` (Apple Silicon) or `opencode-desktop-mac-x64.app.tar` (Intel). Extract with `tar -xf`, move `OpenCode.app` to **Applications**, then open it. macOS 13 or newer.
-
-The bundle is ad-hoc signed, not notarized. On first launch, right-click **Open**, or:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/OpenCode.app
-```
 
 ## What the desktop includes
 
@@ -73,20 +65,7 @@ configured; turning it back on needs no restart.
 
 `OpenCode Infinite.bat` runs the normal OpenCode on Windows with WARP, Tor, free proxies, SOCKS5, Route64, WireGuard/VPN Gate, IP search, automatic resume and a portable configuration. One file, no installation. `opencode-infinite.sh` is the Linux equivalent. There is no macOS launcher; use the desktop app there.
 
-```powershell
-$d = [Environment]::GetFolderPath('Desktop')
-iwr 'https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.60.31/OpenCode-Infinite.bat' -UseBasicParsing -OutFile "$d\OpenCode-Infinite.bat"
-& "$d\OpenCode-Infinite.bat"
-```
-
-```bash
-mkdir -p ~/.local/share/opencode-infinite
-curl -fsSL 'https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.60.31/opencode-infinite.sh' \
-  -o ~/.local/share/opencode-infinite/opencode-infinite.sh
-bash ~/.local/share/opencode-infinite/opencode-infinite.sh
-```
-
-The launcher asks before installing anything.
+Review the [Windows launcher](../../OpenCode%20Infinite.bat) or [Linux launcher](../../opencode-infinite.sh) before running it. The current Rune checksum list excludes both scripts.
 
 ## Connection modes
 
@@ -130,17 +109,7 @@ Do not share `opencode.json`, `auth.json` or the WARP registration file: they co
 
 ## Verify a download
 
-Each release has its own `SHA256SUMS`; the [v2.62.0 file](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite/2.62.0/SHA256SUMS) covers every file in that release.
-
-```bash
-sha256sum -c SHA256SUMS
-```
-
-```powershell
-Get-FileHash .\OpenCode-Infinite-Desktop.exe -Algorithm SHA256
-```
-
-The `sha512` value inside `latest.yml` is updater metadata, not the public checksum.
+Use checksums for the exact release and filename you downloaded. The root `SHA256SUMS` currently covers Rune 2.67.0 only. The Windows and Linux Electron feeds can point to different versions.
 
 ## Troubleshooting
 

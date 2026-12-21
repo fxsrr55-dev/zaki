@@ -4,7 +4,7 @@ The Rune desktop is the native shell: the window, the tabs, the menus and the In
 
 - Current: **2.67.0**.
 - Windows: `OpenCode-Infinite-Rune-Setup.exe` (installer with in-app updates; about 500 MB installed).
-- Linux: `opencode-rune-linux-x64` (202 MB, portable).
+- Linux: `OpenCode-Infinite-Rune` (portable, archived release 2.65.0).
 - macOS: not built; it needs a Mac to compile.
 - Unpacked it is roughly one third of the Electron build, with the same engine and the same connection modes.
 
@@ -12,12 +12,12 @@ Looking for the Electron app instead? See [Electron](electron.md).
 
 ## Install
 
-1. Download the file for your system from the [latest release](https://gitlab.com/jekooo/opencode-infinite/-/releases/permalink/latest).
-2. Run it: on Windows `OpenCode-Infinite-Rune-Setup.exe` installs the app per user into `%LOCALAPPDATA%\Programs\OpenCode Rune` with Start menu and desktop shortcuts; on Linux `chmod +x opencode-rune-linux-x64` and then `./opencode-rune-linux-x64`.
+- **Windows** — follow the [installer and checksum instructions](../../README.md#install-rune-on-windows).
+- **Linux x64** — choose the [archived Rune download](../../README.md#earlier-desktop-releases). After verifying it against the matching release, run `chmod +x OpenCode-Infinite-Rune` and then `./OpenCode-Infinite-Rune`.
 
 The Linux file carries the whole app: the window, the CLI sidecar, Tor and the WARP tunnel. The first start unpacks them into `~/.local/share/rune-opencode-portable/<version>`, which takes a few seconds; every start after that opens the app straight away. Nothing is installed system-wide and no administrator rights are needed. The app then copies the CLI into its data folder and starts it; that sidecar is what answers on the loopback interface.
 
-Updates: the app checks `release/opencode/desktop-rune/latest.json` on `main` of this repository (ten seconds after launch, then every ten minutes, and from **About › Check for updates**). When it names a newer version, the update button opens that version's release page, where you download the new executable and can check it against `SHA256SUMS`. The app does not replace itself: the portable build unpacks each version into its own folder, so the new file simply starts next to the old one. `latest-rune.yml` is the same information in readable form. The builds are not code-signed, so the updater does not require a signature; it only trusts this repository over HTTPS.
+The updater reads the [Rune channel feed](../../release/opencode/desktop-rune/latest.json). Version 2.67.0 offers a Windows x64 archive only. See [update feeds](../releases.md) for details.
 
 The Windows build is not code-signed, so SmartScreen may warn on the first run. Check the SHA-256 in `SHA256SUMS` before choosing **More info › Run anyway**.
 
