@@ -26,15 +26,6 @@ export WINEDEBUG=-all
 export WINEDLLOVERRIDES="mscoree,mshtml="
 mkdir -p "$out" "$ELECTRON_BUILDER_CACHE" "$BUN_INSTALL_CACHE_DIR"
 
-# The qemu-user LD_PRELOAD mmap shim breaks gcc -O3 -g3 on large C files (ring's curve25519.c
-# dies with "virtual memory exhausted"); C compilers don't need the shim. Keep it for Bun/Rust.
-for tool in cc gcc g++ c++; do
-  if [ -x "/usr/bin/$tool" ] && [ ! -e "/usr/local/bin/$tool" ]; then
-    printf '#!/bin/sh\nunset LD_PRELOAD\nexec /usr/bin/%s "$@"\n' "$tool" > "/usr/local/bin/$tool"
-    chmod 0755 "/usr/local/bin/$tool"
-  fi
-done
-
 # Remove the host-mounted workspace's heavy outputs (node_modules ~4 GB, build dirs) before and
 # after a run so the next job has space. $out may live under $src/dist/release, so never touch it.
 cleanup() {
