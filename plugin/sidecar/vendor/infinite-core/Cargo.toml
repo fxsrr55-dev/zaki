@@ -1,0 +1,25 @@
+[package]
+name = "infinite-core"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Shared pure-Rust OpenCode Infinite core engine, vendored into the plugin sidecar"
+
+[dependencies]
+base64 = "0.22"
+futures = "0.3"
+getrandom = "0.3"
+infinite-tokens = { path = "../infinite-tokens" }
+keyring = { version = "3", features = ["windows-native", "apple-native", "async-secret-service", "tokio", "crypto-rust"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "unbounded_depth", "raw_value"] }
+sha2 = "0.10"
+tokio = { version = "1", features = ["io-util", "net", "rt", "rt-multi-thread", "sync", "time"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+
+[lints.rust]
+unsafe_code = "forbid"

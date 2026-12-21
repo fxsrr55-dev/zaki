@@ -1,0 +1,10 @@
+[package]
+name = "infinite-tokens"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Shared pure-Rust OpenCode Infinite token counter, vendored into the plugin sidecar"
+
+[dependencies]
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip", "unbounded_depth", "raw_value"] }
