@@ -1,17 +1,16 @@
 # Documentation
 
-Two desktop versions, one engine, one repository. Start with the version you run.
+Start with the [downloads and verification steps](../README.md#install-rune-on-windows).
 
-| Document | What it covers |
-|---|---|
-| [Rune version](versions/rune.md) | The native shell: install, the bottom bar, changing the IP, settings, presets, troubleshooting. |
-| [Electron version](versions/electron.md) | The classic desktop and the terminal launchers: installers per platform, modes, recovery, file locations. |
-| [Build from source](build.md) | Requirements and commands for both versions. |
-| [Releases and update feeds](releases.md) | The two manifests, what they point at, and why they stay at the repository root. |
-| [Repo map](repo-map.md) | Every top-level path and which version it belongs to. |
+## Using OpenCode Infinite
 
-## The short version
+- [Rune desktop](versions/rune.md) covers installation, controls and troubleshooting.
+- [Legacy Electron and terminal launchers](versions/electron.md) covers earlier releases.
+- [Standalone plugin](../plugin/README.md) covers integration with standard OpenCode.
 
-- **Rune**: unzip and run; roughly 500 MB unpacked; native window; same modes and same recovery.
-- **Electron**: an installer per platform plus the single-file terminal launchers; roughly 1.6 GB unpacked.
-- **Engine**: shared. A recovery fix lands in both, because both call the same `infinite-core`.
+## Working on the project
+
+- [Repository map](repo-map.md)
+- [Build and test Rune](build.md)
+- [Releases and update feeds](releases.md)
+- [Contribution guidelines](../CONTRIBUTING.md)

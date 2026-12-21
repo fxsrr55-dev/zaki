@@ -7,7 +7,7 @@
  * - `latest-rune.yml` at the repository root — the human-readable pointer, same role as
  *   `latest.yml` plays for the Electron line.
  * - `release/opencode/desktop-rune/latest.json` — Anomaly Release protocol v1, the shape
- *   `rune/features/updater/src/protocol.rs` parses.
+ *   `packages/desktop/features/updater` parses.
  *
  * Sizes and SHA-256 are computed from the staged artifacts, never carried over from a previous
  * manifest, so a release cannot publish a digest for a binary it did not build. A missing or
@@ -46,9 +46,11 @@ function arg(name: string): string | undefined {
 
 /** 2.61.0 -> 26100, so the protocol's sequence stays monotonic across releases. */
 function sequence(version: string): number {
-  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version)
-  if (!m) throw new Error(`version "${version}" is not semver`)
-  return Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3])
+  const m = /^(0|[1-9]\d*)\.(0|[1-9]\d?)\.(0|[1-9]\d?)$/.exec(version)
+  if (!m) throw new Error(`version "${version}" must be X.Y.Z with minor and patch below 100`)
+  const value = Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3])
+  if (!Number.isSafeInteger(value)) throw new Error("release sequence exceeds safe integer range")
+  return value
 }
 
 const version = arg("version")
@@ -57,12 +59,16 @@ const root = arg("root") ?? `${import.meta.dir}/../..`
 const targetFilter = arg("targets")
   ?.split(",")
   .map((s) => s.trim())
-  .filter(Boolean)
 if (!version) throw new Error("--version is required")
 if (!dir) throw new Error("--dir is required: the folder holding the release artifacts")
 
-const selected = targetFilter?.length ? ENTRIES.filter((e) => targetFilter.includes(e.key)) : ENTRIES
-if (selected.length === 0) throw new Error(`no matching entries for --targets ${targetFilter?.join(",")}`)
+const releaseSequence = sequence(version)
+for (const key of targetFilter ?? []) {
+  if (!ENTRIES.some((entry) => entry.key === key)) {
+    throw new Error(`unknown --targets entry "${key}". Expected ${ENTRIES.map((entry) => entry.key).join(", ")}`)
+  }
+}
+const selected = ENTRIES.filter((entry) => !targetFilter || targetFilter.includes(entry.key))
 
 const resolved: Array<{ entry: Entry; size: number; sha256: string; url: string }> = []
 for (const entry of selected) {
@@ -109,7 +115,7 @@ const protocol = {
   app: "opencode",
   artifact: "desktop-rune",
   channel: "latest",
-  sequence: sequence(version),
+  sequence: releaseSequence,
   release: {
     version,
     notes_url: notes,
