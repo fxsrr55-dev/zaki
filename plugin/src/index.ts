@@ -6,6 +6,8 @@ import { setupDeepAI } from "./deepai"
 import { setupEgressIdentity } from "./egress-identity"
 import { setupOmniRoute } from "./omniroute"
 import { setupPromptCacheKey } from "./prompt-cache-key"
+import { InfiniteRpc } from "./rpc"
+import { readControlToken } from "./control"
 import { Sidecar, type Mode, type Status } from "./sidecar"
 
 const LIMIT = "provider.free-limit"
@@ -397,6 +399,12 @@ export default Plugin.define({
   async setup(ctx) {
     const sidecar = new Sidecar()
     await sidecar.start()
+    // The desktop GUI half has no filesystem access, so it asks for the control token here rather
+    // than reading `control.token` itself. Re-read per call so a restarted sidecar's new token
+    // reaches the GUI without a reload.
+    const rpc = await ctx.rpc.register(InfiniteRpc, {
+      control: async () => ({ token: readControlToken() }),
+    })
     // Host provider adapters: DeepAI sign-in and lane discovery, the user's OmniRoute gateway,
     // and `prompt_cache_key` support on the catalog providers that accept it.
     const providersCleanup: (() => void)[] = []
@@ -938,6 +946,9 @@ export default Plugin.define({
       clearInterval(watchdog)
       controller.abort()
       notifyActiveChanged()
+      void rpc.dispose().catch(() => {
+        // the plugin is going away; a failed unregister changes nothing
+      })
       for (const cleanup of providersCleanup) {
         try {
           cleanup()

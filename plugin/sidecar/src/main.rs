@@ -28,7 +28,12 @@
 //!   GET  /providers, POST /providers/{ensure,save,deepai-login}
 //!   GET  /agents-md, POST /agents-md/{enabled,content,reset,preset,preset/delete}
 //!   GET  /look, POST /look                read/write the Rune host look (wallpaper + colors)
+//!
+//! Every route needs `Authorization: Bearer <token>`; the token is `control.token` in the plugin's
+//! state directory, created on first start with 32 random bytes. The server plugin reads the file
+//! and hands it to the desktop GUI over RPC, because a Psychoscript GUI half has no filesystem.
 
+mod auth;
 mod engine_http;
 mod host_look;
 
@@ -106,6 +111,15 @@ async fn main() {
     );
 
     let state = Arc::new(engine_http::State::new());
+    // No token, no control API: a sidecar that cannot tell its owner from any other process on
+    // the machine must not answer at all.
+    let token = match auth::ControlToken::load_or_create(&infinite_core::host::state_dir()) {
+        Ok(token) => Arc::new(token),
+        Err(error) => {
+            eprintln!("control token: {error}");
+            std::process::exit(1);
+        }
+    };
 
     // Full fork watch loop: SSE `/api/event` free-limit detection + token counting, and the 15 s
     // connection watchdog. `request_limit_recovery` hands limit events to it instead of rotating
@@ -136,9 +150,10 @@ async fn main() {
             Err(_) => break,
         };
         let state = state.clone();
+        let token = token.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = handle(sock, state).await;
+            let _ = handle(sock, state, token).await;
         });
     }
 }
@@ -195,6 +210,7 @@ struct Request {
     body: Value,
     host: String,
     origin: Option<String>,
+    authorization: Option<String>,
 }
 
 fn host_is_loopback(host: &str) -> bool {
@@ -268,7 +284,11 @@ struct WallpaperErrors {
     read_failed: (u16, &'static str),
 }
 
-async fn handle(mut sock: TcpStream, state: Arc<engine_http::State>) -> std::io::Result<()> {
+async fn handle(
+    mut sock: TcpStream,
+    state: Arc<engine_http::State>,
+    token: Arc<auth::ControlToken>,
+) -> std::io::Result<()> {
     let req = match read_request(&mut sock).await {
         Ok(r) => r,
         Err((0, _)) => return Ok(()),
@@ -290,6 +310,18 @@ async fn handle(mut sock: TcpStream, state: Arc<engine_http::State>) -> std::io:
     }
     if !host_is_loopback(&req.host) {
         respond(&mut sock, 403, &json!({ "ok": false, "message": "invalid host" })).await?;
+        return Ok(());
+    }
+    // The token is the only thing that separates this API from every other process on the machine,
+    // so it is checked before the router sees the request. Nothing is unauthenticated, OPTIONS
+    // included: a browser never gets here, and the desktop host sends the header on every call.
+    if !token.authorized(req.authorization.as_deref()) {
+        respond(
+            &mut sock,
+            401,
+            &json!({ "ok": false, "message": "control token required" }),
+        )
+        .await?;
         return Ok(());
     }
     if req.method == "OPTIONS" {
@@ -438,6 +470,7 @@ async fn read_request(sock: &mut TcpStream) -> Result<Request, (u16, &'static st
     let mut chunked = false;
     let mut host = String::new();
     let mut origin: Option<String> = None;
+    let mut authorization: Option<String> = None;
     for line in lines {
         let Some((k, v)) = line.split_once(':') else {
             continue;
@@ -470,6 +503,7 @@ async fn read_request(sock: &mut TcpStream) -> Result<Request, (u16, &'static st
             }
             "host" => host = value.to_string(),
             "origin" => origin = Some(value.to_string()),
+            "authorization" => authorization = Some(value.to_string()),
             _ => {}
         }
     }
@@ -513,6 +547,7 @@ async fn read_request(sock: &mut TcpStream) -> Result<Request, (u16, &'static st
         body,
         host,
         origin,
+        authorization,
     })
 }
 

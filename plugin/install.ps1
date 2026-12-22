@@ -279,26 +279,33 @@ function Invoke-Smoke {
     $control = 'http://127.0.0.1:18139'
     $proc = Start-Process -FilePath (Join-Path $binDir 'infinite-sidecar.exe') -PassThru -WindowStyle Hidden
     try {
+        # The sidecar writes control.token before it binds the port; every control call needs it.
         $status = $null
+        $auth = $null
         foreach ($i in 1..40) {
             Start-Sleep -Milliseconds 250
             try {
-                $status = Invoke-RestMethod -Uri "$control/status" -TimeoutSec 2
+                $tokenFile = Join-Path $tmp 'control.token'
+                if (-not (Test-Path $tokenFile)) { continue }
+                $token = (Get-Content $tokenFile -Raw).Trim()
+                if (-not $token) { continue }
+                $auth = @{ Authorization = "Bearer $token" }
+                $status = Invoke-RestMethod -Uri "$control/status" -Headers $auth -TimeoutSec 2
                 if ($status.ok) { break }
             } catch { }
         }
         if (-not $status -or -not $status.ok) { throw 'sidecar did not answer on 127.0.0.1:18139' }
-        $tokens = Invoke-RestMethod -Uri "$control/tokens" -TimeoutSec 5
-        $history = Invoke-RestMethod -Uri "$control/history" -TimeoutSec 5
-        $options = Invoke-RestMethod -Uri "$control/options" -TimeoutSec 5
-        $look = Invoke-RestMethod -Uri "$control/look" -TimeoutSec 5
+        $tokens = Invoke-RestMethod -Uri "$control/tokens" -Headers $auth -TimeoutSec 5
+        $history = Invoke-RestMethod -Uri "$control/history" -Headers $auth -TimeoutSec 5
+        $options = Invoke-RestMethod -Uri "$control/options" -Headers $auth -TimeoutSec 5
+        $look = Invoke-RestMethod -Uri "$control/look" -Headers $auth -TimeoutSec 5
         if (-not $look.ok) { throw 'sidecar /look did not answer' }
-        $saved = Invoke-RestMethod -Method Post -Uri "$control/look" -ContentType 'application/json' -Body '{"bgOpacity":42}' -TimeoutSec 5
+        $saved = Invoke-RestMethod -Method Post -Uri "$control/look" -Headers $auth -ContentType 'application/json' -Body '{"bgOpacity":42}' -TimeoutSec 5
         if (-not $saved.ok -or $saved.look.bgOpacity -ne 42) { throw 'sidecar /look did not persist the test look' }
         Write-Host ("sidecar: mode={0} active={1} ip={2} warp_tunnel={3} tokens_all={4} ip_buckets={5} history={6} auto={7} attempts={8} look={9}" -f `
             $status.mode, $status.active, $status.ip, $status.warp_direct, $tokens.allTime.total, $tokens.ipCount, @($history.history).Count, $options.auto, $options.attempts, $look.path)
     } finally {
-        try { Invoke-RestMethod -Method Post -Uri "$control/stop" -TimeoutSec 10 | Out-Null } catch { }
+        try { Invoke-RestMethod -Method Post -Uri "$control/stop" -Headers $auth -TimeoutSec 10 | Out-Null } catch { }
         Start-Sleep -Milliseconds 300
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
         $env:INFINITE_STATE_DIR = $oldState

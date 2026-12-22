@@ -2,8 +2,20 @@ import { spawn, type ChildProcess } from "node:child_process"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { controlHeaders } from "./control"
 
 const CONTROL = "http://127.0.0.1:18130"
+
+// The sidecar writes `control.token` before it binds the port, so a live sidecar always has one.
+// A missing file means the sidecar is not up yet; the empty header makes that request fail fast
+// instead of throwing out of the watchdog.
+function auth(): Record<string, string> {
+  try {
+    return controlHeaders()
+  } catch {
+    return {}
+  }
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const pkgRoot = path.resolve(here, "..")
@@ -218,7 +230,10 @@ export class Sidecar {
 
   async healthy(): Promise<boolean> {
     try {
-      const res = await fetch(`${CONTROL}/status`, { signal: AbortSignal.timeout(1000) })
+      const res = await fetch(`${CONTROL}/status`, {
+        headers: auth(),
+        signal: AbortSignal.timeout(1000),
+      })
       return res.ok
     } catch {
       return false
@@ -395,6 +410,7 @@ export class Sidecar {
 
   private async get<T>(route: string, timeoutMs = 180_000): Promise<T> {
     const res = await fetch(`${CONTROL}${route}`, {
+      headers: auth(),
       signal: AbortSignal.any([this.closed.signal, AbortSignal.timeout(timeoutMs)]),
     })
     return this.decode<T>(res, route)
@@ -403,7 +419,7 @@ export class Sidecar {
   private async post<T = Record<string, unknown>>(route: string, body?: unknown): Promise<T> {
     const res = await fetch(`${CONTROL}${route}`, {
       method: "POST",
-      headers: body === undefined ? undefined : { "content-type": "application/json" },
+      headers: body === undefined ? auth() : { ...auth(), "content-type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.any([this.closed.signal, AbortSignal.timeout(300_000)]),
     })
