@@ -24,7 +24,7 @@ Both versions talk to the same CLI sidecar and use the same connection modes, so
 | The legacy Electron app (last release: 2.66.1) | **Electron desktop**, run [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.1/OpenCode-Infinite.exe) |
 | A single file that runs in a terminal | [OpenCode Infinite.bat](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/OpenCode%20Infinite.bat?inline=false) on Windows or [opencode-infinite.sh](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/opencode-infinite.sh?inline=false) on Linux |
 | To continue a chat after a free-tier limit | either desktop with **Auto** enabled |
-| To use the same recovery engine inside normal OpenCode (CLI/TUI + Desktop) | the plugin in [`plugin/`](plugin/README.md): `powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install.ps1 -Run` |
+| To use the same recovery engine inside normal OpenCode (CLI/TUI + Desktop) | the plugin release [plugin v0.4.0](https://gitlab.com/jekooo/opencode-infinite/-/releases/plugin-v0.4.0) (`powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install-release.ps1 -Run` from a clone, or the one-liner in [`plugin/README.md`](plugin/README.md)) |
 
 Verify a download against `SHA256SUMS` before running it.
 
@@ -70,6 +70,16 @@ Each app is one file: click its name to download it, then run it. GitLab stores 
 The Rune setup for Windows installs per user into `%LOCALAPPDATA%\Programs\OpenCode Rune`, with Start menu and desktop shortcuts. Rune for Linux is a portable executable: the first start unpacks the app into `~/.local/share/rune-opencode-portable` and every start after that opens it directly. The Electron installer for Windows installs per user without asking anything and opens the app. The AppImage runs as it is (`chmod +x` first). Both apps update themselves: Rune from `latest-rune.yml`, Electron from `latest.yml` (Windows) and `latest-linux.yml` (Linux).
 
 macOS builds need a Mac to compile, so this release has none; the macOS Electron 2.2.32 above still works. Neither app is code-signed: verify the SHA-256 in `SHA256SUMS` before running it.
+
+## Plugin release (plugin-v0.4.0)
+
+The plugin ships separately under the [`plugin-v0.4.0`](https://gitlab.com/jekooo/opencode-infinite/-/releases/plugin-v0.4.0) tag. The archive `opencode-infinite-plugin-0.4.0.zip` (plugin sources, prebuilt Windows x64 sidecar and DeepAI native addon) lives in the package registry; the bootstrap installer verifies it against `SHA256SUMS`, extracts to `%LOCALAPPDATA%\Programs\opencode-infinite-plugin` and registers the plugin:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr https://gitlab.com/jekooo/opencode-infinite/-/raw/main/plugin/install-release.ps1 -UseBasicParsing -OutFile $env:TEMP\install-oc-infinite-plugin.ps1; & $env:TEMP\install-oc-infinite-plugin.ps1 -Run"
+```
+
+See [`plugin/README.md`](plugin/README.md) for options and source builds.
 
 ## Terminal launchers (legacy)
 

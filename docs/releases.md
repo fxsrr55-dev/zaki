@@ -18,6 +18,10 @@ The release page also links the Linux portable executable (`OpenCode-Infinite-Ru
 
 `release/opencode/desktop-rune/latest.json` is the channel feed for the Rune updater (schema, sequence, rollout, targets) that points at the same assets.
 
+## `plugin-vX.Y.Z` - plugin
+
+The plugin releases separately from the desktop apps under tags `plugin-v<version>`, matching `plugin/package.json` (for example `plugin-v0.4.0`); the `plugin-v` prefix keeps the tag out of the desktop build pipeline. The archive `opencode-infinite-plugin-<version>.zip` is uploaded to the generic package registry under `opencode-infinite-plugin/<version>/` and contains the `plugin/` sources, the `agents/` presets, the prebuilt Windows x64 `infinite-sidecar.exe` and the DeepAI native addon. Its SHA-256 is a line in `SHA256SUMS`. There is no update manifest: `plugin/install-release.ps1` resolves the latest `plugin-v*` release, verifies the archive against `SHA256SUMS` at that tag, extracts it to `%LOCALAPPDATA%\Programs\opencode-infinite-plugin` and runs `plugin/install.ps1 -SkipBuild`.
+
 ## Why some files stay at the repository root
 
 Existing installs fetch by URL, so these paths are public interfaces:

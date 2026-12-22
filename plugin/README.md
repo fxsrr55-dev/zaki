@@ -27,24 +27,51 @@ Desktop GUI half (gui/plugin.toml + gui/init.js, CommonJS Psychoscript)
 
 ## Install
 
-From a clone of this repository:
+### From a release (Windows x64, no Rust toolchain needed)
+
+The release archive `opencode-infinite-plugin-<version>.zip` ships the plugin sources, the
+prebuilt `infinite-sidecar.exe` and the DeepAI native addon. The bootstrap installer resolves the
+latest `plugin-v*` release, checks the archive's SHA-256 against `SHA256SUMS` at the release tag,
+extracts to `%LOCALAPPDATA%\Programs\opencode-infinite-plugin` and runs
+`plugin\install.ps1 -SkipBuild`:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr https://gitlab.com/jekooo/opencode-infinite/-/raw/main/plugin/install-release.ps1 -UseBasicParsing -OutFile $env:TEMP\install-oc-infinite-plugin.ps1; & $env:TEMP\install-oc-infinite-plugin.ps1 -Run"
+```
+
+Or download `opencode-infinite-plugin-<version>.zip` from the
+[plugin v0.4.0 release](https://gitlab.com/jekooo/opencode-infinite/-/releases/plugin-v0.4.0),
+extract it and run:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install.ps1 -Run
 ```
 
-The script builds `plugin\sidecar` with Cargo (`cargo build --release --locked`), stages it as
-`plugin\sidecar\bin\infinite-sidecar.exe`, stages `wireproxy.exe`, `tor.exe` and the bundled
-Auto JB `agents\*.md` presets beside it (wireproxy and Tor copied from an installed OpenCode Rune
-when present, otherwise downloaded checksum-verified), adds this
-folder to `%USERPROFILE%\.config\opencode\opencode.json` without touching other settings, and
-starts `opencode`.
+The prebuilt sidecar is already newer than the shipped sources, so `install.ps1` skips the Cargo
+build (pass `-SkipBuild` to force it). Both scripts stage `wireproxy.exe`, `tor.exe`,
+`psiphon-tunnel-core.exe` and the bundled Auto JB `agents\*.md` presets beside the sidecar
+(wireproxy and Tor copied from an installed OpenCode Rune when present, otherwise downloaded
+checksum-verified), add the plugin folder to
+`%USERPROFILE%\.config\opencode\opencode.json` without touching other settings, and with `-Run`
+start `opencode`.
 
 Options:
 
 - `-Smoke` checks the sidecar control API before launching.
 - `-SkipBuild` uses an existing `plugin\sidecar\bin\infinite-sidecar.exe`.
 - `-SkipRegister` only builds and stages the binaries.
+
+`install-release.ps1` also accepts `-Version <x.y.z>` and `-InstallDir <path>`; the default install
+folder is `%LOCALAPPDATA%\Programs\opencode-infinite-plugin`.
+
+### From a clone of this repository (builds the sidecar with Cargo)
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install.ps1 -Run
+```
+
+The script builds `plugin\sidecar` with Cargo (`cargo build --release --locked`) and stages it as
+`plugin\sidecar\bin\infinite-sidecar.exe` before the shared staging and registration steps above.
 
 The config backup is written once as `opencode.json.bak-opencode-infinite`.
 
