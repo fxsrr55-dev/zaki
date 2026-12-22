@@ -120,6 +120,11 @@ it wrote.
 
 ## Sidecar control API (127.0.0.1:18130)
 
+Every request needs `Authorization: Bearer <token>`. The sidecar creates `control.token` (32 random
+bytes as 64 lowercase hex characters) in its state directory on first start. The server plugin reads
+the file and hands the token to the Desktop GUI over the `opencode.infinite` RPC (`control`), because
+a Psychoscript GUI half has no filesystem access; the TUI and `install.ps1 -Smoke` read the file.
+
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/status` | mode, active route, exit IP, proxy, rotating/recovering, burned count, options |

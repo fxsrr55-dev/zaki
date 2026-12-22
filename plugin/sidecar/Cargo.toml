@@ -6,6 +6,7 @@ description = "Full infinite-core engine bridge and exit-IP rotation for opencod
 license = "GPL-3.0-only"
 
 [dependencies]
+getrandom = "0.3"
 infinite-core = { path = "vendor/infinite-core" }
 infinite-tokens = { path = "vendor/infinite-tokens" }
 serde_json = "1"
