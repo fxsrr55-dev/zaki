@@ -1,23 +1,19 @@
 [package]
 name = "infinite-sidecar"
-version = "0.1.0"
-edition = "2021"
-description = "Tunnel gate and exit-IP rotation for opencode-infinite-plugin"
+version = "0.2.0"
+edition = "2024"
+description = "Full infinite-core engine bridge and exit-IP rotation for opencode-infinite-plugin"
 license = "GPL-3.0-only"
 
 [dependencies]
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "process"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-serde = { version = "1", features = ["derive"] }
+infinite-core = { path = "vendor/infinite-core" }
+infinite-tokens = { path = "vendor/infinite-tokens" }
 serde_json = "1"
-futures = "0.3"
-base64 = "0.22"
-rand_core = { version = "0.6", features = ["getrandom"] }
-x25519-dalek = { version = "2", features = ["static_secrets"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
 
 [profile.release]
 opt-level = "z"
 lto = true
 codegen-units = 1
 strip = true
-panic = "abort"
+panic = "unwind"

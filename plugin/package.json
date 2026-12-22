@@ -1,1 +1,37 @@
-{"name":"opencode-infinite-plugin","version":"0.3.0","description":"Keeps an OpenCode chat going after the free-tier limit: rotates the exit IP through WARP, Tor or public proxies and retries the same request.","type":"module","exports":{".":"./src/index.ts","./tui":"./src/tui.tsx","./gui-experimental":"./gui/plugin.toml"},"files":["src","gui","sidecar/bin"],"dependencies":{"@opencode/plugin":"latest"},"peerDependencies":{"@opentui/core":">=0.8.0","@opentui/solid":">=0.8.0","solid-js":">=1.9.0"},"peerDependenciesMeta":{"@opentui/core":{"optional":true},"@opentui/solid":{"optional":true},"solid-js":{"optional":true}},"license":"GPL-3.0-only"}
+{
+  "name": "opencode-infinite-plugin",
+  "version": "0.4.0",
+  "description": "Keeps an OpenCode chat going after the free-tier limit: rotates the exit IP through WARP, Tor or public proxies and retries the same request.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.tsx",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "src",
+    "gui",
+    "native",
+    "sidecar/bin"
+  ],
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "peerDependencies": {
+    "@opentui/core": ">=0.8.0",
+    "@opentui/solid": ">=0.8.0",
+    "solid-js": ">=1.9.0"
+  },
+  "peerDependenciesMeta": {
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
+  },
+  "license": "GPL-3.0-only"
+}

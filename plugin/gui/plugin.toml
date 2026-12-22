@@ -1,8 +1,8 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-infinite"
 name = "OpenCode Infinite"
-version = "0.3.0"
-contract = "1.22"
+version = "0.4.0"
+contract = "1.21"
 entry = "init.js"
-description = "Rotates the exit IP on free-limit via WARP, Tor or public proxies and shows the live route status"
-capabilities = ["network"]
+description = "OpenCode Infinite: connection modes, auto-rotate, Auto JB, providers and personalization on top of the bundled full engine"
+capabilities = ["network", "process"]
