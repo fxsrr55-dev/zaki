@@ -186,7 +186,7 @@ export default Plugin.define({
 
     const setOptions = async (patch: Record<string, unknown>) => {
       const current = await request<Record<string, unknown>>("/options")
-      if (!current) {
+      if (!current || current.ok === false) {
         toast("infinite: sidecar did not answer", "error")
         return
       }

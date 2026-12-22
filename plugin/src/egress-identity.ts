@@ -103,6 +103,11 @@ async function isMinted(
 // keeps a session's id stable within one (ip epoch, generation) - across requests, plugin
 // reloads and restarts: the correlation this layer breaks stays broken, and the gateway never
 // sees one session under two ids.
+// Concurrent hooks for the same raw id can both miss the memo before the first write lands.
+// hashSessionId() stamps every call with a fresh time prefix, so two parallel misses would mint
+// two different ids for one session; coalesce in-flight mints per storage and memo key.
+const inFlightMints = new WeakMap<StorageLike, Map<string, Promise<string>>>()
+
 async function mint(
   storage: StorageLike,
   issuedHashes: Set<string>,
@@ -112,17 +117,32 @@ async function mint(
   gen: number,
 ): Promise<string> {
   const memoKey = memoKeyFor(raw, epoch, gen)
-  const stored = await storage.get(memoKey)
-  if (typeof stored === "string") {
-    rememberTracked(issuedHashes, stored)
-    await storage.set(`${MINTED_KEY_PREFIX}${stored}`, "1")
-    return stored
+  let pending = inFlightMints.get(storage)
+  if (!pending) {
+    pending = new Map()
+    inFlightMints.set(storage, pending)
   }
-  const out = hashSessionId(raw, nonce, epoch, gen)
-  rememberTracked(issuedHashes, out)
-  await storage.set(memoKey, out)
-  await storage.set(`${MINTED_KEY_PREFIX}${out}`, "1")
-  return out
+  const existing = pending.get(memoKey)
+  if (existing) return existing
+  const job = (async () => {
+    const stored = await storage.get(memoKey)
+    if (typeof stored === "string") {
+      rememberTracked(issuedHashes, stored)
+      await storage.set(`${MINTED_KEY_PREFIX}${stored}`, "1")
+      return stored
+    }
+    const out = hashSessionId(raw, nonce, epoch, gen)
+    rememberTracked(issuedHashes, out)
+    await storage.set(memoKey, out)
+    await storage.set(`${MINTED_KEY_PREFIX}${out}`, "1")
+    return out
+  })()
+  pending.set(memoKey, job)
+  try {
+    return await job
+  } finally {
+    if (pending.get(memoKey) === job) pending.delete(memoKey)
+  }
 }
 
 /** Mints the install's nonce once. A restart re-reads it, so a session keeps one id for the install's life. */

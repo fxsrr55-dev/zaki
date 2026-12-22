@@ -59,8 +59,15 @@ module.exports = {
     // An empty `known` means the GUI has not hydrated yet; fetch the saved set instead of
     // posting a patch over an empty base and wiping every option the patch did not name.
     setOptions: async (patch, known) => {
-        let base = known && typeof known === "object" && Object.keys(known).length ? known : null;
-        if (!base) base = (await get("/options", 10_000).catch(() => ({}))) || {};
+        const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+        let base = isPlainObject(known) && Object.keys(known).length ? known : null;
+        if (!base) {
+            // A failed GET must abort the save: posting over an empty base would reset
+            // every saved option the patch does not name.
+            const fetched = await get("/options", 10_000);
+            if (!isPlainObject(fetched)) throw new Error("infinite: could not read saved options");
+            base = fetched;
+        }
         return post("/options", { ...base, ...(patch || {}) }, 15_000);
     },
     defaults: () => post("/defaults", undefined, 15_000),

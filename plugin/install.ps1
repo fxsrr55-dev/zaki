@@ -153,13 +153,22 @@ function Install-TorPluggableTransports {
 function Install-Psiphon {
     $target = Join-Path $binDir 'psiphon-tunnel-core.exe'
     if (Test-Path -LiteralPath $target) { return }
-    Step 'Downloading official psiphon-tunnel-core.exe (Psiphon-Labs/psiphon-tunnel-core-binaries)'
-    $url = 'https://raw.githubusercontent.com/Psiphon-Labs/psiphon-tunnel-core-binaries/master/windows/psiphon-tunnel-core-i686.exe'
+    Step 'Downloading official psiphon-tunnel-core.exe (Psiphon-Labs/psiphon-tunnel-core-binaries, pinned and verified)'
+    $url = 'https://raw.githubusercontent.com/Psiphon-Labs/psiphon-tunnel-core-binaries/5ef8dc79dc7cb19b0db998bbe6c595e856f49439/windows/psiphon-tunnel-core-i686.exe'
+    $want = '1e211bdd7a584faa9f9bad345595ed57249e6b867d17bb5da4c70a6f0e041db4'
+    $download = Join-Path $env:TEMP ('psiphon-tunnel-core-' + [guid]::NewGuid().ToString('N') + '.exe')
     try {
-        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $target -TimeoutSec 180
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $download -TimeoutSec 180
+        $have = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($have -ne $want) {
+            Write-Warning "psiphon-tunnel-core.exe checksum mismatch ($have); skipping install"
+            return
+        }
+        Move-Item -LiteralPath $download -Destination $target -Force
     } catch {
         Write-Warning "Could not download psiphon-tunnel-core.exe: $($_.Exception.Message)"
-        Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
+    } finally {
+        Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -206,7 +215,9 @@ function Install-Agents {
     $changed = $false
     foreach ($file in (Get-ChildItem -LiteralPath $source -File -Filter '*.md' -ErrorAction SilentlyContinue)) {
         $dest = Join-Path $target $file.Name
-        if (-not (Test-Path -LiteralPath $dest) -or (Get-Item -LiteralPath $dest).LastWriteTimeUtc -lt $file.LastWriteTimeUtc) {
+        $same = (Test-Path -LiteralPath $dest -PathType Leaf) -and
+            ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
+        if (-not $same) {
             Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
             $changed = $true
         }
