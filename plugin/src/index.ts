@@ -481,11 +481,19 @@ export default Plugin.define({
         signal.addEventListener("abort", finish, { once: true })
       })
 
-    const waitForOtherSessions = async (why: string, signal: AbortSignal): Promise<void> => {
+    const waitForOtherSessions = async (why: string, signal: AbortSignal): Promise<boolean> => {
       let lastCount = -1
       while (!signal.aborted) {
+        // NONE has no exit route to change, and auto off means the person stopped background
+        // rotations: never wait on active sessions (or log a wait message) in either state.
+        try {
+          const status = await sidecar.status()
+          if (status.mode === "NONE" || status.options?.auto === false) return false
+        } catch {
+          // Sidecar read is advisory; rotate() below surfaces a real sidecar failure.
+        }
         const blocking = blockingActiveSessions()
-        if (blocking.length === 0) return
+        if (blocking.length === 0) return true
         if (blocking.length !== lastCount) {
           lastCount = blocking.length
           const word = blocking.length === 1 ? "session" : "sessions"
@@ -495,6 +503,7 @@ export default Plugin.define({
         }
         await waitForActiveChange(1_000, signal)
       }
+      return false
     }
 
     let autoCache: { at: number; value: AutoJb | null } = { at: 0, value: null }
@@ -580,8 +589,8 @@ export default Plugin.define({
       if (inflight) return inflight
       inflight = (async () => {
         try {
-          await waitForOtherSessions(why, controller.signal)
-          if (controller.signal.aborted) return false
+          const ready = await waitForOtherSessions(why, controller.signal)
+          if (!ready || controller.signal.aborted) return false
           const result = await sidecar.rotate()
           await sidecar.applyEnv()
           if (result.ok) {

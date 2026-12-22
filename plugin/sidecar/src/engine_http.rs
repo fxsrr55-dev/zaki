@@ -328,6 +328,9 @@ async fn status(state: &State) -> Value {
         .unwrap_or(false);
     let last = state.last.lock().ok().and_then(|g| g.clone());
     let burned = options["burned"].as_u64().unwrap_or(0);
+    // NONE has no exit route to rotate, so a recovery flag still winding down from the left mode
+    // must not be reported as active.
+    let recovering = route != "NONE" && eng::is_recovering();
     json!({
         "ok": true,
         "mode": mode,
@@ -335,7 +338,7 @@ async fn status(state: &State) -> Value {
         "ip": ip,
         "proxy": proxy,
         "rotating": eng::is_rotating(),
-        "recovering": eng::is_recovering(),
+        "recovering": recovering,
         "burned": burned,
         "warp": eng::warp_client_installed(),
         "warp_direct": warp_direct_ready,
@@ -520,6 +523,7 @@ pub async fn dispatch(
             } else {
                 format!("Cancelled pending change and cleared lock ({cleared}).")
             };
+            eng::clear_status();
             ok(json!({ "ok": true, "message": msg }))
         }
         ("POST", "/stop-forever") => done(eng::stop_rotate_forever()),
@@ -567,7 +571,11 @@ pub async fn dispatch(
             }
             Err(e) => err(e),
         },
-        ("POST", "/force-unlock") => done(eng::force_unlock(None)),
+        ("POST", "/force-unlock") => {
+            let res = eng::force_unlock(None);
+            eng::clear_status();
+            done(res)
+        }
         ("GET", "/lock-holder") => done(eng::lock_holder(None)),
 
         ("GET", "/providers") => done(providers::provider_status().await),

@@ -873,8 +873,11 @@ pub async fn set_options(next: Value) -> Result<Value, String> {
         _ => "auto".into(),
     };
     let mut turning_off = false;
+    let mut turning_auto_off = false;
     update_saved(|s| {
-        s.auto = next["auto"].as_bool().unwrap_or(true);
+        let next_auto = next["auto"].as_bool().unwrap_or(true);
+        turning_auto_off = s.auto && !next_auto;
+        s.auto = next_auto;
         s.attempts = attempts_of(next.get("attempts"));
         s.custom = (!custom.is_empty()).then_some(custom);
         s.country = country;
@@ -899,8 +902,9 @@ pub async fn set_options(next: Value) -> Result<Value, String> {
             s.auto_resume_goal = b;
         }
     });
-    if turning_off {
+    if turning_off || turning_auto_off {
         cancel_rotation();
+        clear_status();
     }
     Ok(js::undefined())
 }
@@ -1433,6 +1437,16 @@ pub fn is_recovering() -> bool {
     RECOVERING_ROTATIONS.load(Ordering::SeqCst) > 0
 }
 
+/// Clears the stored rotation status so a stale wait message cannot survive a cancel or mode
+/// switch. Leaves the recent-status history alone.
+pub fn clear_status() {
+    emit_status_event(StatusEvent {
+        rotating: false,
+        recovering: Some(false),
+        ..Default::default()
+    });
+}
+
 pub(crate) fn emit_status_event(mut ev: StatusEvent) {
     if !ev.message.is_empty() {
         let _ = auto_status(ev.message.clone(), None, None);
@@ -1567,10 +1581,12 @@ async fn honour_cut(ticket: u64, mode: &str) -> bool {
 /// the action itself (`honour_cut`) before it lets go of the lock.
 pub async fn cut_to_none() -> Result<Value, String> {
     let started = Instant::now();
+    cancel_rotation();
     take_cut_ticket();
     let left = load_saved().mode;
     save_none();
     none_teardown(&left).await;
+    clear_status();
     Ok(serde_json::json!({
         "ok": true,
         "message": "No proxy (NONE).",
@@ -1628,6 +1644,11 @@ pub async fn switch_mode(next: String) -> Result<Value, String> {
     }
 
     let previous = load_saved().mode;
+    // A watch wait or rotation loop belongs to the route being left (or to a route that NONE
+    // removes entirely). Cancel it before the switch so its frozen countdown cannot outlive it.
+    if mode == "NONE" || mode != previous {
+        cancel_rotation();
+    }
     // For NONE, "live" is the opposite question: is there anything left to put down?
     let settled = if mode == "NONE" {
         !tunnels_listening().await
@@ -1660,6 +1681,7 @@ pub async fn switch_mode(next: String) -> Result<Value, String> {
     // A pick by hand is a status line too: the Connection panel and Copy diagnostics showed the last
     // Auto line ("WARP active") long after the person had moved to another route.
     note_result(&mode, &value);
+    clear_status();
     value["mode"] = Value::String(mode);
     value["ms"] = serde_json::json!(started.elapsed().as_millis() as u64);
     Ok(value)
@@ -1872,6 +1894,7 @@ pub fn stop_rotate_forever() -> Result<Value, String> {
     pending_take_all();
     let holder = force_unlock(None).unwrap_or_else(|_| Value::String(String::new()));
     let _ = auto_status("auto-rotate stopped and option turned off.".into(), Some(true), None);
+    clear_status();
     let msg = holder
         .as_str()
         .filter(|h| !h.is_empty())

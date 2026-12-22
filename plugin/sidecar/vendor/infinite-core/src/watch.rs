@@ -133,6 +133,8 @@ pub fn request_limit_recovery(session_id: &str) -> bool {
     let Some(trigger) = LIMIT_TRIGGER.get() else {
         return false;
     };
+    // The handed-over session is waiting on the rotation, not doing work that blocks it.
+    mark_limit_waiting_session(session_id);
     // `true` for `from_stream`: the caller saw the event on the sidecar's own stream, so the quiet
     // window that only guards the renderer's duplicate deliveries must not block it.
     trigger("limit reached".into(), session_id.to_string(), true);
@@ -253,11 +255,47 @@ fn note_limit_retry_session(sid: &str, active: bool) {
     }
 }
 
+/// Marks the session that hit the free limit as waiting on rotation, not as an active blocker.
+fn mark_limit_waiting_session(sid: &str) {
+    note_limit_retry_session(sid, true);
+    active_changed().notify_waiters();
+}
+
 fn snapshot_limit_retry_sessions() -> HashSet<String> {
     limit_retry_sessions()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
+}
+
+/// Whether automatic limit recovery has a route to rotate: `NONE` has no exit to change, and
+/// `auto` off means the person does not want background rotations.
+fn route_available_for(auto: bool, mode: &str) -> bool {
+    auto && !mode.is_empty() && mode != "NONE"
+}
+
+fn rotation_route_available() -> bool {
+    let auto = get_options()
+        .ok()
+        .and_then(|v| v["auto"].as_bool())
+        .unwrap_or(true);
+    let mode = get_mode()
+        .ok()
+        .and_then(|v| v.as_str().map(ToOwned::to_owned))
+        .unwrap_or_default();
+    route_available_for(auto, &mode)
+}
+
+/// Emits an empty status event when no rotation or recovery is active, so a cancelled wait cannot
+/// leave its message (and recovering flag) frozen in the status slot.
+fn clear_status_if_idle(on_update: &OnStatusFn) {
+    if !super::engine::is_rotating() && !super::engine::is_recovering() {
+        on_update(StatusEvent {
+            rotating: false,
+            recovering: Some(false),
+            ..Default::default()
+        });
+    }
 }
 
 fn parse_active_session_ids(body: &Value) -> Vec<String> {
@@ -356,13 +394,10 @@ async fn wait_for_other_sessions(
 ) -> bool {
     let mut last_count: Option<usize> = None;
     loop {
-        if rotation_cancelled(cancel_at) {
+        if rotation_cancelled(cancel_at) || !rotation_route_available() {
             return false;
         }
         if abort_if_pending_empty && pending_is_empty() {
-            return false;
-        }
-        if get_options().ok().and_then(|v| v["auto"].as_bool()) != Some(true) {
             return false;
         }
         let blocking = current_blocking_sessions(sidecar_url.as_ref()).await;
@@ -544,6 +579,11 @@ pub fn start_background_watch(
                             if let Ok(Value::String(sid)) = limit_session(block.clone())
                                 && !sid.is_empty()
                             {
+                                // The host does not emit `session.retry.scheduled` for a free-limit
+                                // failure, so this is the only place that marks the limit session
+                                // as waiting; without it the session counts as an active blocker
+                                // of its own rotation.
+                                mark_limit_waiting_session(&sid);
                                 trig_sse("limit reached".into(), sid, true);
                             } else if limit_retry(block.clone()).ok().and_then(|v| v.as_bool()) == Some(true)
                             {
@@ -568,7 +608,7 @@ pub fn start_background_watch(
                                     let warp_blocked = mode == "WARP"
                                         && !auto_route
                                         && super::engine::warp_registration_blocked();
-                                    auto
+                                    route_available_for(auto, &mode)
                                         && !locked
                                         && !cooling
                                         && !warp_blocked
@@ -723,7 +763,7 @@ fn retry_later(
         let guard = ClearScheduled;
         let mut waited = 0u64;
         while waited < delay_ms {
-            if rotation_cancelled(cancel_at) || pending_is_empty() {
+            if rotation_cancelled(cancel_at) || pending_is_empty() || !rotation_route_available() {
                 return;
             }
             let step = (delay_ms - waited).min(500);
@@ -731,7 +771,8 @@ fn retry_later(
             waited += step;
         }
         drop(guard);
-        if rotation_cancelled(cancel_at) || pending_is_empty() {
+        if rotation_cancelled(cancel_at) || pending_is_empty() || !rotation_route_available() {
+            clear_status_if_idle(&on_update);
             return;
         }
         trigger_rotate_async(
@@ -821,14 +862,14 @@ async fn await_rotation_turn(
                 return RetryStep::Stop;
             }
             let opts = get_options().unwrap_or(Value::Null);
-            if opts["auto"].as_bool() != Some(true) {
-                return RetryStep::Stop;
-            }
             let auto_route = opts["autoRoute"].as_bool().unwrap_or(false);
             let mode = get_mode()
                 .ok()
                 .and_then(|v| v.as_str().map(ToOwned::to_owned))
                 .unwrap_or_default();
+            if !route_available_for(opts["auto"].as_bool() == Some(true), &mode) {
+                return RetryStep::Stop;
+            }
             if !sid.is_empty() {
                 pending_insert(sid);
                 // A new limit event starts a new round of automatic retries.
@@ -922,8 +963,14 @@ async fn trigger_rotate_async(
     on_update: OnStatusFn,
     _command_cli: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
 ) {
+    if is_limit_reason(&why) && !session_id.is_empty() {
+        mark_limit_waiting_session(&session_id);
+    }
     let rec_guard = match await_rotation_turn(&why, session_id, from_stream, &on_update).await {
-        TurnDecision::Abort => return,
+        TurnDecision::Abort => {
+            clear_status_if_idle(&on_update);
+            return;
+        }
         TurnDecision::Run(guard) => guard,
     };
     let cancel_at = rotate_cancel_token();
@@ -1206,6 +1253,27 @@ mod tests {
             })
             .unwrap();
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn route_availability_excludes_none_and_auto_off() {
+        assert!(super::route_available_for(true, "WARP"));
+        assert!(super::route_available_for(true, "PSIPHON"));
+        assert!(!super::route_available_for(true, "NONE"));
+        assert!(!super::route_available_for(false, "WARP"));
+        assert!(!super::route_available_for(true, ""));
+    }
+
+    #[test]
+    fn marked_limit_session_is_not_an_active_blocker() {
+        let sid = "ses_limit_self_test";
+        super::mark_limit_waiting_session(sid);
+        let retrying = super::snapshot_limit_retry_sessions();
+        assert!(retrying.contains(sid));
+        let active = vec![sid.to_string(), "ses_other".to_string()];
+        let blocking = super::blocking_active_sessions(&active, |_| false, &retrying);
+        assert_eq!(blocking, vec!["ses_other".to_string()]);
+        super::note_limit_retry_session(sid, false);
     }
 
     #[test]
