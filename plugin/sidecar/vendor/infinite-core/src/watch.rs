@@ -681,12 +681,14 @@ pub fn start_background_watch(
                                         let r = rotate_until_answer_from(budget, base)
                                             .await
                                             .unwrap_or(Value::Null);
-                                        wst_lock().attempt_base =
-                                            if r["ok"].as_bool() == Some(true) {
-                                                0
-                                            } else {
-                                                r["tries"].as_i64().unwrap_or(base).max(base)
-                                            };
+                                        let next_base = if r["ok"].as_bool() == Some(true) {
+                                            0
+                                        } else {
+                                            r["tries"].as_i64().unwrap_or(base).max(base)
+                                        };
+                                        // Only "rotate until it works" counts across retries; a
+                                        // fixed budget restarts with its own 1..N on each call.
+                                        wst_lock().attempt_base = if forever { next_base } else { 0 };
                                         let _ = unlock_epoch(epoch);
                                         rec_guard.finish();
                                         upd_swap(StatusEvent {
@@ -1079,7 +1081,11 @@ async fn trigger_rotate_async(
         };
         let again = {
             let mut g = wst_lock();
-            g.attempt_base = r["tries"].as_i64().unwrap_or(base).max(base);
+            g.attempt_base = if forever {
+                r["tries"].as_i64().unwrap_or(base).max(base)
+            } else {
+                0
+            };
             let again = should_retry(&r, !pending_is_empty(), g.retries, forever);
             if again {
                 g.retries += 1;
