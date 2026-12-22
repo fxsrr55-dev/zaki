@@ -6,12 +6,38 @@
 const CONTROL = "http://127.0.0.1:18130";
 
 let http = null;
+let tokenSource = null;
+let token = null;
+let pending = null;
 
-function configure(service) {
+function configure(service, source) {
     if (!service || typeof service.FetchAsync !== "function") {
         throw new Error("infinite: the host Http service is required");
     }
+    if (typeof source !== "function") {
+        throw new Error("infinite: api.configure needs the control-token source");
+    }
     http = service;
+    tokenSource = source;
+}
+
+// The token arrives from the server plugin over RPC, once per window: the first request waits for
+// it and every later one reuses it. A failure clears the pending promise so the next poll retries
+// instead of replaying the same rejection.
+async function controlToken() {
+    if (token) return token;
+    if (!pending) {
+        pending = (async () => {
+            const value = await tokenSource();
+            token = value;
+            pending = null;
+            return value;
+        })();
+        pending.catch(() => {
+            pending = null;
+        });
+    }
+    return pending;
 }
 
 async function request(route, init, timeoutMs) {
@@ -20,8 +46,8 @@ async function request(route, init, timeoutMs) {
         url: `${CONTROL}${route}`,
         method: init.method || "GET",
         timeout: Math.max(1, Math.ceil((timeoutMs ?? 20_000) / 1000)),
+        headers: { ...(init.headers || {}), Authorization: `Bearer ${await controlToken()}` },
     };
-    if (init.headers) req.headers = init.headers;
     if (init.body !== undefined) req.body = init.body;
     const res = await http.FetchAsync(req);
     if (!res) return null;

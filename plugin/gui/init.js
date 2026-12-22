@@ -25,13 +25,25 @@ module.exports = plugin.defineWindow((ctx) => {
     const Menu = ctx.GetService("Menu");
     const System = ctx.GetService("System");
     const App = ctx.GetService("App");
+    const Server = ctx.GetService("Server");
     let Workspace = null;
     try {
         Workspace = ctx.GetService("Workspace");
     } catch {
         Workspace = null;
     }
-    api.configure(ctx.GetService("Http"));
+    // The control API wants a bearer token this half cannot read from disk, so it comes from the
+    // server plugin over RPC. The first control call waits for it; a failed fetch is retried by the
+    // next poll rather than latching.
+    api.configure(ctx.GetService("Http"), async () => {
+        const res = await Server.RpcAsync("opencode.infinite", "control");
+        const value = res && res.ok && res.json && res.json.output ? res.json.output.token : null;
+        if (typeof value !== "string" || !value) {
+            const why = res && res.error ? res.error : res && res.status ? "HTTP " + res.status : "no answer";
+            throw new Error("infinite: the server plugin did not answer with a control token (" + why + ")");
+        }
+        return value;
+    });
 
     const lookValue = Store.Value(lookMod.STORE_KEY, lookMod.DEFAULT_LOOK);
     const DEFAULT_PREFS = {

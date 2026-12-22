@@ -1,5 +1,6 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { createSignal, onCleanup } from "solid-js"
+import { controlHeaders } from "./control"
 
 const CONTROL = "http://127.0.0.1:18130"
 
@@ -64,7 +65,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 async function request<T>(route: string, init?: RequestInit, timeoutMs = 1500): Promise<T | null> {
   try {
-    const res = await fetch(`${CONTROL}${route}`, { ...init, signal: AbortSignal.timeout(timeoutMs) })
+    let auth: Record<string, string>
+    try {
+      auth = controlHeaders()
+    } catch {
+      // the sidecar writes the token before it binds; no token means no sidecar yet
+      return null
+    }
+    const headers = new Headers(init?.headers)
+    for (const [key, value] of Object.entries(auth)) headers.set(key, value)
+    const res = await fetch(`${CONTROL}${route}`, {
+      ...init,
+      headers,
+      signal: AbortSignal.timeout(timeoutMs),
+    })
     let body: unknown = undefined
     try {
       body = await res.json()

@@ -5,4 +5,4 @@ version = "0.4.0"
 contract = "1.21"
 entry = "init.js"
 description = "OpenCode Infinite: connection modes, auto-rotate, Auto JB, providers and personalization on top of the bundled full engine"
-capabilities = ["network", "process"]
+capabilities = ["network", "process", "server-write"]
