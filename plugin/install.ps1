@@ -3,8 +3,9 @@
 Installs the OpenCode Infinite plugin from this folder:
 
   1. builds the Rust sidecar into plugin\sidecar\bin (uses cargo),
-  2. stages wireproxy.exe and tor.exe beside it (copies from an installed OpenCode Rune,
-     otherwise downloads the pinned/verified release),
+  2. stages wireproxy.exe, tor.exe and psiphon-tunnel-core.exe beside it (uses the prebuilt copies
+     in a release archive; otherwise copies from an installed OpenCode Rune, or downloads the
+     pinned/verified release),
   3. adds this plugin folder to the global opencode.json without touching any other setting,
   4. with -Run, starts `opencode`; with -Smoke, checks the local sidecar control API first.
 
