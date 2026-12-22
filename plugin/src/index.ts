@@ -14,6 +14,10 @@ const AUTO_JB_TTL_MS = 1_000
 // Just "continue": the transcript already carries the request. The engine treats a plain
 // "continue" as a resume marker; admission is synthetic, so no user bubble lands in the chat.
 const AUTO_RESUME_TEXT = "continue"
+// The host's own goal loop resumes a session with a synthetic carrying this lead-in instead of our
+// "continue" text. Both are auto resumes; only the lead-in separates it from the goal activation
+// notice ("A goal is now active for this session."), which is a real turn boundary and must stay.
+const GOAL_RESUME_PREFIX = "continue working toward the active goal."
 
 type AutoJb = {
   file: string
@@ -99,6 +103,13 @@ function asRecord(value: unknown): AnyRecord | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as AnyRecord) : null
 }
 
+function isAutoResumeMarker(m: AnyRecord, rawText: string): boolean {
+  if (asRecord(m.metadata)?.autoResume === true) return true
+  const lowered = rawText.trim().toLowerCase()
+  if (lowered === AUTO_RESUME_TEXT) return true
+  return lowered.startsWith(GOAL_RESUME_PREFIX)
+}
+
 function assistantHasOutput(raw: AnyRecord, m: AnyRecord): boolean {
   const parts = Array.isArray(m.content)
     ? m.content
@@ -151,9 +162,7 @@ export function findTrailingBarrenResumeId(msgs: ReadonlyArray<unknown>): string
     }
 
     if (mType === "synthetic") {
-      const metadata = asRecord(m.metadata)
-      const isAuto = metadata?.autoResume === true || rawText === AUTO_RESUME_TEXT
-      if (isAuto && typeof m.id === "string" && m.id.length > 0) {
+      if (isAutoResumeMarker(m, rawText) && typeof m.id === "string" && m.id.length > 0) {
         earliest = m.id
         continue
       }
@@ -221,8 +230,7 @@ function hasTrailingPendingAutoResume(msgs: ReadonlyArray<unknown>): boolean {
     if (mType === "system") continue
     if (mType === "synthetic") {
       const rawText = typeof m.text === "string" ? m.text.trim() : ""
-      const metadata = asRecord(m.metadata)
-      return metadata?.autoResume === true || rawText === AUTO_RESUME_TEXT
+      return isAutoResumeMarker(m, rawText)
     }
     return false
   }

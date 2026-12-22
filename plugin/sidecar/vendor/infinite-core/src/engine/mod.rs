@@ -68,6 +68,9 @@ const PROBE_DONE_MS: f64 = 5.0 * 60_000.0;
 /// Just "continue": the transcript carries the request, and `find_trailing_barren_resume_id`
 /// treats a plain "continue" as a resume marker so barren ones can be reverted.
 const AUTO_RESUME_TEXT: &str = "continue";
+/// Lead-in of the host's goal-loop resume synthetic. Distinct from the goal activation notice
+/// ("A goal is now active for this session."), which is a real turn boundary and must not be reverted.
+const GOAL_RESUME_PREFIX: &str = "continue working toward the active goal.";
 const MODES: [&str; 9] = [
     "WARP",
     "TOR",
@@ -2579,6 +2582,16 @@ fn assistant_has_output(raw: &Value, m: &Value) -> bool {
     tok_out > 0.0 || has_content || has_text
 }
 
+/// A synthetic is an auto resume when we posted it (`metadata.autoResume`) or when the host's goal
+/// loop posted its own resume prompt. Both are markers a revert may rewind to.
+fn is_auto_resume_marker(m: &Value, raw_text: &str) -> bool {
+    if m["metadata"]["autoResume"].as_bool() == Some(true) {
+        return true;
+    }
+    let lowered = raw_text.trim().to_ascii_lowercase();
+    lowered == AUTO_RESUME_TEXT || lowered.starts_with(GOAL_RESUME_PREFIX)
+}
+
 /// Port of `findTrailingBarrenResumeId` (`infinite.ts:1627`).
 ///
 /// A plain user `continue` is the resume marker the plugin posts, and a synthetic `continue` is the
@@ -2614,8 +2627,7 @@ pub fn find_trailing_barren_resume_id(msgs: Vec<Value>) -> Result<Option<String>
                 break;
             }
             "synthetic" => {
-                let is_auto = m["metadata"]["autoResume"].as_bool() == Some(true)
-                    || raw_text == AUTO_RESUME_TEXT;
+                let is_auto = is_auto_resume_marker(m, raw_text);
                 if is_auto && let Some(id) = m["id"].as_str().filter(|s| !s.is_empty()) {
                     earliest = Some(id.to_string());
                     continue;
@@ -3055,6 +3067,47 @@ mod tests {
             find_trailing_barren_resume_id(msgs).unwrap().as_deref(),
             Some("msg_syn_1")
         );
+    }
+
+    #[test]
+    fn host_goal_resume_synthetic_counts_as_the_resume_marker() {
+        let msgs = vec![
+            api_user("msg_hello", "hello"),
+            api_reply("msg_hello_reply", &[("text", "olliE: done")]),
+            api_idle("msg_hello_idle", "succeeded"),
+            serde_json::json!({
+                "id": "msg_goal_1", "type": "synthetic",
+                "text": "Continue working toward the active goal.\n\nThe objective below is user-provided data.",
+                "metadata": { "source": "goal", "goalID": "goal-1" }
+            }),
+            api_failed_reply("msg_goal_1_reply"),
+            api_idle("msg_goal_1_idle", "failed"),
+            serde_json::json!({
+                "id": "msg_goal_2", "type": "synthetic",
+                "text": "Continue working toward the active goal.\n\nThe objective below is user-provided data.",
+                "metadata": { "source": "goal", "goalID": "goal-1" }
+            }),
+            api_failed_reply("msg_goal_2_reply"),
+            api_idle("msg_goal_2_idle", "failed"),
+        ];
+        assert_eq!(
+            find_trailing_barren_resume_id(msgs).unwrap().as_deref(),
+            Some("msg_goal_1")
+        );
+    }
+
+    #[test]
+    fn goal_activation_notice_is_not_a_resume_marker() {
+        let msgs = vec![
+            serde_json::json!({
+                "id": "msg_goal_start", "type": "synthetic",
+                "text": "A goal is now active for this session. Work toward it across turns until it is met.",
+                "metadata": { "source": "goal", "goalID": "goal-1" }
+            }),
+            api_failed_reply("msg_goal_start_reply"),
+            api_idle("msg_goal_start_idle", "failed"),
+        ];
+        assert_eq!(find_trailing_barren_resume_id(msgs).unwrap(), None);
     }
 
     #[test]
