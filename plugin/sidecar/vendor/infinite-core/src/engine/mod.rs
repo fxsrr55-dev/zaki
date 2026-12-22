@@ -2000,6 +2000,13 @@ fn route_is_spent(fails: i64, limit_streak: i64, auto_route: bool) -> bool {
 /// is back" true instead of hopeful: an address that answers "limit" is spent, so the next one is
 /// tried, up to `max_tries` addresses. With nothing connected it connects WARP first.
 pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String> {
+    rotate_until_answer_from(max_tries, 0).await
+}
+
+/// The same hunt, with `base` carrying the addresses an earlier call in this recovery already
+/// spent. The watch loop retries a spent route every few minutes; without the base the counter
+/// restarts at 1 on every retry, so a rotation that keeps failing reads "1/?" forever.
+pub(crate) async fn rotate_until_answer_from(max_tries: i64, base: i64) -> Result<Value, String> {
     let _rotating = RotationGuard::enter();
     let start = switch_ticket();
     let cancel_at = rotate_cancel_token();
@@ -2020,13 +2027,18 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     }
     touch_lock();
     let budget = max_tries.max(1);
+    // Absolute end of the budget: `base` addresses were already spent by an earlier retry.
+    let last_try = base + budget;
     let init_forever = load_saved().rotate_forever;
     let init_mode = if direct { "Auto" } else { probe::mode_label(&before) };
     emit_rotate_progress(
-        1,
+        base + 1,
         budget,
         init_forever,
-        format!("Changing {init_mode} IP — {}…", attempt_label(1, budget, init_forever)),
+        format!(
+            "Changing {init_mode} IP — {}…",
+            attempt_label(base + 1, budget, init_forever)
+        ),
         None,
     );
     let mut net = if direct {
@@ -2078,7 +2090,7 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     if state == "stopped" || rotation_cancelled(cancel_at) {
         return Ok(stopped_value(load_saved().mode));
     }
-    let mut tries = 1;
+    let mut tries = base + 1;
     // Rotations or probes that failed in a row. Under Auto, two of them hand over to the next route
     // instead of spending every attempt on a route that is down.
     let mut fails = i64::from(state == "failed");
@@ -2087,14 +2099,14 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     let mut limit_streak = i64::from(state == "limit");
     // Every attempt the person set is used: a rotation that fails or an address that cannot be
     // tested is one spent attempt, not the end of the search.
-    while state != "ok" && (load_saved().rotate_forever || tries < budget) {
+    while state != "ok" && (load_saved().rotate_forever || tries < last_try) {
         if rotation_cancelled(cancel_at) {
             return Ok(stopped_value(load_saved().mode));
         }
         touch_lock();
         let forever = load_saved().rotate_forever;
         let next_try = tries + 1;
-        if forever && tries >= budget {
+        if forever && tries >= last_try {
             let reason = if state == "limit" { "IP limited" } else { "IP failed" };
             emit_rotate_progress(
                 tries,

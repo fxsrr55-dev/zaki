@@ -331,13 +331,17 @@ async fn status(state: &State) -> Value {
     // NONE has no exit route to rotate, so a recovery flag still winding down from the left mode
     // must not be reported as active.
     let recovering = route != "NONE" && eng::is_recovering();
+    let rotating = eng::is_rotating();
+    // The slot keeps the last attempt number after a rotation ends. Report it only while something
+    // is running or waiting, or the pill freezes on a stale "1/?".
+    let busy = rotating || recovering;
     json!({
         "ok": true,
         "mode": mode,
         "active": route,
         "ip": ip,
         "proxy": proxy,
-        "rotating": eng::is_rotating(),
+        "rotating": rotating,
         "recovering": recovering,
         "burned": burned,
         "warp": eng::warp_client_installed(),
@@ -355,8 +359,8 @@ async fn status(state: &State) -> Value {
         "control": "http://127.0.0.1:18130",
         "options": options,
         "message": last.as_ref().map(|e| e.message.clone()).unwrap_or_default(),
-        "attempt": last.as_ref().and_then(|e| e.attempt),
-        "budget": last.as_ref().and_then(|e| e.budget),
+        "attempt": if busy { last.as_ref().and_then(|e| e.attempt) } else { None },
+        "budget": if busy { last.as_ref().and_then(|e| e.budget) } else { None },
         "forever": last.as_ref().map(|e| e.forever).unwrap_or(false),
         "statusIp": last.as_ref().and_then(|e| e.ip.clone()),
     })

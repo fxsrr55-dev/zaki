@@ -7,8 +7,9 @@ use crate::engine::{
     RecoveryGuard, StatusEvent, auto_status, check_ip, cleanup_probe_sessions, decide, get_mode,
     get_options, hunt_ip, known_ip, leave_mode, limit_retry, limit_session, lock,
     pending_contains, pending_insert, pending_is_empty, pending_take_all, prepare_mode, proxy_env,
-    resume_session, rotate_cancel_token, rotate_only, rotate_until_answer, rotation_cancelled,
-    service_env, session_model, set_sidecar, set_status_hook, unlock_epoch,
+    resume_session, rotate_cancel_token, rotate_only, rotate_until_answer,
+    rotate_until_answer_from, rotation_cancelled, service_env, session_model, set_sidecar,
+    set_status_hook, unlock_epoch,
 };
 use crate::host;
 use serde_json::Value;
@@ -153,6 +154,9 @@ struct WatchState {
     cooldown_mode: String,
     /// True while a single `retry_later` timer is already pending, preventing duplicate pile-ups.
     retry_scheduled: bool,
+    /// Addresses already spent earlier in this recovery, so the attempt counter keeps climbing
+    /// across `retry_later` hops instead of restarting at 1 on every retry.
+    attempt_base: i64,
 }
 
 /// How long a failed rotation waits before it is tried again for chats still waiting.
@@ -180,6 +184,7 @@ fn wst() -> &'static Mutex<WatchState> {
             cooldown_until: 0.0,
             cooldown_mode: String::new(),
             retry_scheduled: false,
+            attempt_base: 0,
         })
     })
 }
@@ -672,7 +677,16 @@ pub fn start_background_watch(
                                             .ok()
                                             .and_then(|v| v["attempts"].as_i64())
                                             .unwrap_or(15);
-                                        let r = rotate_until_answer(budget).await.unwrap_or(Value::Null);
+                                        let base = wst_lock().attempt_base;
+                                        let r = rotate_until_answer_from(budget, base)
+                                            .await
+                                            .unwrap_or(Value::Null);
+                                        wst_lock().attempt_base =
+                                            if r["ok"].as_bool() == Some(true) {
+                                                0
+                                            } else {
+                                                r["tries"].as_i64().unwrap_or(base).max(base)
+                                            };
                                         let _ = unlock_epoch(epoch);
                                         rec_guard.finish();
                                         upd_swap(StatusEvent {
@@ -1036,7 +1050,8 @@ async fn trigger_rotate_async(
     });
     // A new address is only worth resuming the chat on when the free model really answers on it;
     // an address that still says "limit" is spent, so the next one is tried before the wait ends.
-    let res = rotate_until_answer(budget).await;
+    let base = wst_lock().attempt_base;
+    let res = rotate_until_answer_from(budget, base).await;
     let _ = unlock_epoch(epoch);
     wst_lock().last = now_ms();
     let (r, err_msg) = match res {
@@ -1064,6 +1079,7 @@ async fn trigger_rotate_async(
         };
         let again = {
             let mut g = wst_lock();
+            g.attempt_base = r["tries"].as_i64().unwrap_or(base).max(base);
             let again = should_retry(&r, !pending_is_empty(), g.retries, forever);
             if again {
                 g.retries += 1;
@@ -1116,6 +1132,7 @@ async fn trigger_rotate_async(
                 wait_ms,
             );
         } else {
+            wst_lock().attempt_base = 0;
             let msg = if !r.is_null() {
                 r["message"].as_str().unwrap_or("").to_string()
             } else {
@@ -1150,6 +1167,7 @@ async fn trigger_rotate_async(
     {
         let mut g = wst_lock();
         g.retries = 0;
+        g.attempt_base = 0;
         g.cooldown_until = 0.0;
         g.cooldown_mode.clear();
     }

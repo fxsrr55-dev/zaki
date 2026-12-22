@@ -95,11 +95,19 @@ function statusSummary(status, look) {
 
 function busyWord(status) {
     const attempt = status.attempt;
+    // Recovering without a live rotation means the retry timer is sleeping, not that an IP is
+    // being changed right now.
+    if (status.recovering && !status.rotating) {
+        return attempt ? `Waiting to retry (attempt ${attempt})\u2026` : "Waiting to retry\u2026";
+    }
     if (status.recovering) {
-        return attempt ? `Changing IP (${attempt}/${status.budget || "?"})\u2026` : "Changing IP\u2026";
+        if (status.forever || !status.budget) {
+            return attempt ? `Changing IP (attempt ${attempt})\u2026` : "Changing IP\u2026";
+        }
+        return attempt ? `Changing IP (${attempt}/${status.budget})\u2026` : "Changing IP\u2026";
     }
     if (status.rotating) {
-        return attempt ? `Testing IP (${attempt})\u2026` : "Changing IP\u2026";
+        return attempt ? `Testing IP (attempt ${attempt})\u2026` : "Changing IP\u2026";
     }
     return "Connecting\u2026";
 }
