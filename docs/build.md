@@ -82,6 +82,19 @@ bunx electron-builder --linux --x64 --publish never --config electron-builder.co
 
 macOS packages can only be built on a Mac: electron-builder refuses to package for macOS elsewhere, and the napi addons have to be compiled for macOS. Bundles are ad-hoc signed; notarization needs an Apple Developer account.
 
+## Plugin release
+
+The plugin is built from `plugin/` on `main` at the version in `plugin/package.json` and published under a `plugin-v<version>` tag, which does not trigger the desktop build pipeline:
+
+```powershell
+cd plugin\sidecar
+cargo build --release --locked
+cd ..\native\deepai-machine-rs
+cargo build --release --locked
+```
+
+Stage `plugin/` with `sidecar\bin\infinite-sidecar.exe` and `native\deepai-machine-rs\deepai_machine_rs.node` (the release `deepai_machine_rs.dll` renamed), put `agents\` beside `plugin\`, and pack `opencode-infinite-plugin-<version>.zip`. Add its SHA-256 line to `SHA256SUMS`, upload the archive with `PRIVATE-TOKEN` to `https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-plugin/<version>/opencode-infinite-plugin-<version>.zip`, then create the `plugin-v<version>` tag and the GitLab Release. `plugin/install-release.ps1` installs from that release.
+
 ## Tests
 
 ```bash
