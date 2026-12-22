@@ -73,7 +73,7 @@ macOS builds need a Mac to compile, so this release has none; the macOS Electron
 
 ## Plugin release (plugin-v0.4.0)
 
-The plugin ships separately under the [`plugin-v0.4.0`](https://gitlab.com/jekooo/opencode-infinite/-/releases/plugin-v0.4.0) tag. The archive `opencode-infinite-plugin-0.4.0.zip` (plugin sources, prebuilt Windows x64 sidecar and DeepAI native addon) lives in the package registry; the bootstrap installer verifies it against `SHA256SUMS`, extracts to `%LOCALAPPDATA%\Programs\opencode-infinite-plugin` and registers the plugin:
+The plugin ships separately under the [`plugin-v0.4.0`](https://gitlab.com/jekooo/opencode-infinite/-/releases/plugin-v0.4.0) tag. The archive `opencode-infinite-plugin-0.4.0.zip` (plugin sources, prebuilt Windows x64 sidecar, DeepAI native addon, wireproxy, Tor with pluggable transports and Psiphon) lives in the package registry; the bootstrap installer verifies it against `SHA256SUMS`, extracts to `%LOCALAPPDATA%\Programs\opencode-infinite-plugin` and registers the plugin:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr https://gitlab.com/jekooo/opencode-infinite/-/raw/main/plugin/install-release.ps1 -UseBasicParsing -OutFile $env:TEMP\install-oc-infinite-plugin.ps1; & $env:TEMP\install-oc-infinite-plugin.ps1 -Run"

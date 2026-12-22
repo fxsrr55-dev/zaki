@@ -30,7 +30,8 @@ Desktop GUI half (gui/plugin.toml + gui/init.js, CommonJS Psychoscript)
 ### From a release (Windows x64, no Rust toolchain needed)
 
 The release archive `opencode-infinite-plugin-<version>.zip` ships the plugin sources, the
-prebuilt `infinite-sidecar.exe` and the DeepAI native addon. The bootstrap installer resolves the
+prebuilt `infinite-sidecar.exe`, the DeepAI native addon, and the helper binaries (`wireproxy.exe`,
+`tor.exe` with its pluggable transports, `psiphon-tunnel-core.exe`). The bootstrap installer resolves the
 latest `plugin-v*` release, checks the archive's SHA-256 against `SHA256SUMS` at the release tag,
 extracts to `%LOCALAPPDATA%\Programs\opencode-infinite-plugin` and runs
 `plugin\install.ps1 -SkipBuild`:
@@ -48,10 +49,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install.ps1 -Run
 ```
 
 The prebuilt sidecar is already newer than the shipped sources, so `install.ps1` skips the Cargo
-build (pass `-SkipBuild` to force it). Both scripts stage `wireproxy.exe`, `tor.exe`,
-`psiphon-tunnel-core.exe` and the bundled Auto JB `agents\*.md` presets beside the sidecar
-(wireproxy and Tor copied from an installed OpenCode Rune when present, otherwise downloaded
-checksum-verified), add the plugin folder to
+build (pass `-SkipBuild` to force it). Both scripts keep the bundled `wireproxy.exe`, `tor.exe`,
+its pluggable transports, `psiphon-tunnel-core.exe` and the Auto JB `agents\*.md` presets beside the
+sidecar; when a helper is missing (source installs), wireproxy and Tor are copied from an installed
+OpenCode Rune or downloaded checksum-verified, and Psiphon is downloaded from its pinned release.
+The scripts add the plugin folder to
 `%USERPROFILE%\.config\opencode\opencode.json` without touching other settings, and with `-Run`
 start `opencode`.
 

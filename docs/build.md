@@ -93,7 +93,7 @@ cd ..\native\deepai-machine-rs
 cargo build --release --locked
 ```
 
-Stage `plugin/` with `sidecar\bin\infinite-sidecar.exe` and `native\deepai-machine-rs\deepai_machine_rs.node` (the release `deepai_machine_rs.dll` renamed), put `agents\` beside `plugin\`, and pack `opencode-infinite-plugin-<version>.zip`. Add its SHA-256 line to `SHA256SUMS`, upload the archive with `PRIVATE-TOKEN` to `https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-plugin/<version>/opencode-infinite-plugin-<version>.zip`, then create the `plugin-v<version>` tag and the GitLab Release. `plugin/install-release.ps1` installs from that release.
+Stage `plugin/` with `sidecar\bin\infinite-sidecar.exe` and `native\deepai-machine-rs\deepai_machine_rs.node` (the release `deepai_machine_rs.dll` renamed), copy `wireproxy.exe` from `OpenCode Rune\resources\bin`, copy `OpenCode Rune\resources\tor\Tor` to `sidecar\bin\tor`, and copy the pinned, hash-verified `psiphon-tunnel-core.exe` (see `install.ps1`) to `sidecar\bin`; put `agents\` beside `plugin\` and pack `opencode-infinite-plugin-<version>.zip` with the binaries included so `install.ps1 -SkipBuild` stages nothing from the network. Add its SHA-256 line to `SHA256SUMS`, upload the archive with `PRIVATE-TOKEN` to `https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-plugin/<version>/opencode-infinite-plugin-<version>.zip`, then create the `plugin-v<version>` tag and the GitLab Release. `plugin/install-release.ps1` installs from that release.
 
 ## Tests
 
