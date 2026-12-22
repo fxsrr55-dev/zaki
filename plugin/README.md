@@ -1,137 +1,157 @@
 # OpenCode Infinite plugin
 
-The OpenCode Infinite recovery engine as an OpenCode plugin for both the CLI/TUI and OpenCode
-Desktop. When a free-tier model returns `provider.free-limit`, the plugin rotates the exit IP and
-retries the same request inside the running session.
-
-No Rune window, no Electron shell, no second app: thin TypeScript for the plugin surfaces plus one
-small Rust sidecar that owns the route and the forward-proxy gate.
+The full OpenCode Infinite engine, UI and feature set as an installable OpenCode plugin for the
+CLI/TUI, the server and OpenCode Desktop. No patched fork: install the plugin and OpenCode keeps
+its own UI plus every Infinite surface.
 
 ```text
-opencode server
-  └─ plugin server part (src/index.ts)
-       ├─ retry hook: sees provider.free-limit, awaits rotation, retries in place
-       ├─ events: session.step.failed / execution.failed rotate early
-       │          session.execution.failed rotates and auto-resumes the same session
-       ├─ /infinite: status | start | stop | new-ip | auto | warp | tor | proxy | direct | forget
-       └─ sidecar (infinite-sidecar.exe)
-            ├─ control API 127.0.0.1:18130
-            └─ gate proxy 127.0.0.1:18131  <- HTTP_PROXY / HTTPS_PROXY
-opencode CLI (TUI part, src/tui.tsx)
-  └─ footer status, right-panel status block, /infinite-status dialog
-OpenCode Desktop (Psychoscript GUI part, gui/plugin.toml + gui/init.js)
-  └─ title bar status, Infinite side panel, commands and mode picker
+infinite-sidecar.exe (Rust, plugin/sidecar)
+  built from the vendored infinite-core + infinite-tokens engine
+  control API 127.0.0.1:18130   <- plugin server, TUI and Desktop GUI
+  gate proxy  127.0.0.1:18120   <- HTTP_PROXY / HTTPS_PROXY / ALL_PROXY
+
+server half (src/index.ts)
+  retry hook: provider.free-limit -> rotate (when auto is on) -> same request retries
+  events: session.step.failed / session.execution.failed rotate early and auto-resume
+          (synthetic "continue" marker, no visible user bubble)
+  /infinite command for modes, IP, diagnostics and Auto JB
+
+TUI half (src/tui.tsx)
+  footer + sidebar status, status dialog, mode picker, commands and /infinite
+
+Desktop GUI half (gui/plugin.toml + gui/init.js, CommonJS Psychoscript)
+  bottom bar, status dialog/panel, token readout + dialog, composer pill, titlebar item,
+  settings dialog (Basic, Advanced, Personalization, Providers, AGENTS.md), commands,
+  Win+H voice dictation
 ```
 
-## One-line command (Windows)
+## Install
 
-Copy this single line into PowerShell. It clones the repository into `%TEMP%\opencode-infinite` on
-first use, then builds the sidecar, stages `wireproxy.exe` and `tor.exe`, registers the plugin and
-opens OpenCode:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -Command '& { $d = Join-Path $env:TEMP "opencode-infinite"; if (-not (Test-Path $d)) { git clone --depth 1 https://gitlab.com/jekooo/opencode-infinite.git $d } else { git -C $d pull --ff-only --quiet }; Set-Location $d; & .\plugin\install.ps1 -Run }'
-```
-
-Already inside a clone of this repository? Run this one line from the repository root instead:
+From a clone of this repository:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install.ps1 -Run
 ```
 
-The script builds the sidecar with Cargo, stages `wireproxy.exe` and `tor.exe` beside it (copying
-them from an installed OpenCode Rune when present, otherwise downloading checksum-verified
-releases), adds this folder to `%USERPROFILE%\.config\opencode\opencode.json` without touching any
-other setting, and starts `opencode`. Inside a chat, run `/infinite status`, or `/infinite new-ip`
-to rotate immediately.
+The script builds `plugin\sidecar` with Cargo (`cargo build --release --locked`), stages it as
+`plugin\sidecar\bin\infinite-sidecar.exe`, stages `wireproxy.exe`, `tor.exe` and the bundled
+Auto JB `agents\*.md` presets beside it (wireproxy and Tor copied from an installed OpenCode Rune
+when present, otherwise downloaded checksum-verified), adds this
+folder to `%USERPROFILE%\.config\opencode\opencode.json` without touching other settings, and
+starts `opencode`.
 
 Options:
 
-- `-Smoke` checks the sidecar control API and tool availability before launching.
+- `-Smoke` checks the sidecar control API before launching.
 - `-SkipBuild` uses an existing `plugin\sidecar\bin\infinite-sidecar.exe`.
 - `-SkipRegister` only builds and stages the binaries.
-- `-NoRestart` leaves the OpenCode background service alone; by default the script restarts it so a
-  running app picks up the current plugin instead of keeping an old server in memory.
 
 The config backup is written once as `opencode.json.bak-opencode-infinite`.
 
-## How it works
-
-1. The server part starts the sidecar (or reuses one already listening), then sets `HTTP_PROXY`,
-   `HTTPS_PROXY` and `ALL_PROXY` to `http://127.0.0.1:18131` in the server process. Bun reads these
-   per request, so model calls go through the gate.
-2. The gate is a forward proxy. It accepts `CONNECT host:443`, opens the tunnel directly, through
-   an HTTP proxy, or through a SOCKS5h endpoint (Tor), and pipes bytes. TLS is never terminated.
-3. On `provider.free-limit` the retry hook calls `POST /rotate`. The sidecar burns the exit that was
-   spent, gets a new exit, proves it through `cloudflare.com/cdn-cgi/trace`, then re-proves it
-   through the real gate before committing. The hook sets `{ retry: true, delay: 0 }` and the same
-   request goes out on the new exit.
-4. If retries are exhausted and the limit lands as a terminal `session.execution.failed`, the event
-   subscription rotates again and sends the resume prompt to the same session.
-5. Spent exits are kept in the state file (up to 200) and skipped on later rotations.
-6. `/infinite stop` calls `POST /disable`: it marks recovery stopped, drops the route, stops the
-   helper tunnels and makes the server answer `provider.free-limit` normally instead of retrying.
-   `/infinite start` calls `POST /enable`, switches back to AUTO when stopped and picks a route if
-   none is live. If the sidecar dies, the server part's watchdog restarts it and re-applies the
-   gate environment, so `/infinite` commands do not keep failing with `ECONNREFUSED`.
-
 ## Modes
 
-- `AUTO`: tries the built-in WARP tunnel first, then public proxy lists, then Tor. This is the
-  default when no mode was chosen.
-- `WARP`: uses the daemon-free Cloudflare WARP tunnel: registers a free WARP profile directly over
-  HTTPS (`api.cloudflareclient.com`), writes a wireproxy config, and runs `wireproxy` on
-  `127.0.0.1:40001`. Rotation registers a fresh free profile and swaps the tunnel. If the wireproxy
-  binary is absent but the Cloudflare WARP app is installed, the app's `warp-cli` on port `40000`
-  is used instead. No `CloudflareWARP` service or administrator rights are needed for the built-in
-  tunnel.
-- `TOR`: starts a private Tor daemon on loopback (`SocksPort 19050`, `ControlPort 19051`, cookie
-  auth, Conflux disabled) and gives each rotation a fresh SOCKS username, so Tor isolates a new
-  circuit immediately. Spent exits are excluded through the control port where possible. The gate
-  speaks SOCKS5h to Tor directly, with no extra HTTP bridge.
-- `PROXY`: public HTTP proxy lists only. Candidates are tested in parallel through the trace
-  endpoint and the winner is verified through the gate.
-- `DIRECT`: stops helper tunnels and lets the gate connect straight out.
+- `AUTO`: first working route across WARP, public proxies, Tor and the other configured routes;
+  moving on when a route runs out of clean exits. Default on a fresh state.
+- `WARP`: built-in Cloudflare WARP tunnel, or the Cloudflare app when selected in Advanced.
+- `TOR`: private Tor daemon on loopback (`SocksPort 19050`, `ControlPort 19051`).
+- `PROXY`: your proxy list, or the public list when empty; optional Change-IP URL.
+- `SOCKS`: your SOCKS5 servers through a local bridge.
+- `MULLVAD`, `WINDSCRIBE`: installed app server switchers.
+- `PSIPHON`, `LANTERN`, `URNETWORK`: bundled route adapters.
+- `NONE`: direct connection, no proxy.
 
-`WARP` and `TOR` pick a route as soon as the mode is set, so the status line shows a live exit.
-`PROXY` and `AUTO` acquire a route on the first rotation (limit hit or `/infinite new-ip`).
+## `/infinite` commands
 
-## Surfaces
+| Command | Effect |
+|---|---|
+| `/infinite` or `/infinite status` | mode, route, exit IP, proxy, options, gate/control ports |
+| `/infinite new-ip` | rotate the current route to a fresh exit IP |
+| `/infinite check` | probe the live exit IP |
+| `/infinite on` / `auto` | switch to AUTO |
+| `/infinite off` / `direct` / `none` | switch to NONE |
+| `/infinite warp` / `tor` / `proxy` / `socks` | switch to that mode |
+| `/infinite mullvad` / `windscribe` / `psiphon` / `lantern` / `urnetwork` | switch to that mode |
+| `/infinite forget` | forget used exit IPs |
+| `/infinite diagnostics` | print the engine log |
+| `/infinite agents [on\|off]` | Auto JB status or toggle |
 
-### CLI
+## Desktop settings dialog
 
-- Right panel (session sidebar, `sidebar.content`): an **Infinite** block at the top with `active`
-  or `rotating...`, `MODE (ENGINE)`, `exit <ip>`, `spent <n>`; when stopped it shows
-  `stopped - direct` and `/infinite start`. Toggle the sidebar with the session sidebar shortcut
-  (`<leader>b` by default) when the terminal is narrow.
-- Home footer `home.footer.status`: compact `infinite <MODE>[:<ENGINE>] <exit-ip>` or
-  `infinite stopped`.
-- `/infinite-status` opens a status dialog.
-- `/infinite` server command works in any chat:
-  - `/infinite` or `/infinite status`: enabled/stopped, mode, route engine, exit, proxy, tool
-    availability, spent count
-  - `/infinite start`: enable automatic recovery (AUTO when stopped) and establish an exit if none
-    is live
-  - `/infinite stop` (or `/infinite off`): disable automatic recovery, drop the route and stop
-    helper tunnels; direct connection resumes
-  - `/infinite new-ip`: rotate now on the current mode
-  - `/infinite on` / `/infinite auto`: AUTO
-  - `/infinite direct`: DIRECT (stops helper tunnels, keeps recovery enabled)
-  - `/infinite warp`: WARP (built-in wireproxy tunnel, app fallback)
-  - `/infinite tor`: TOR
-  - `/infinite proxy`: PROXY
-  - `/infinite forget`: clear spent exits
+The Infinite settings open in their own modal dialog (`Settings` button, composer pill, titlebar
+commands, `/infinite-settings`), not in OpenCode's Settings page. All fork tabs live there:
 
-### Desktop
+- **Basic**: Advanced mode (show every connection mode), Auto-rotate, Exit country, Reinforced
+  WARP, Auto-rotate attempts 15-50, Rotate until it works, Goal auto-resume, Recent connection
+  changes, Restore defaults, Status detail, Voice dictation.
+- **Advanced**: WARP engine auto/builtin/client, Reinforced WARP, Fail closed, chain proxies via
+  WARP, proxy list, Change-IP URL, SOCKS5 servers, forget used exits, VPN locations.
+- **Personalization**: look settings persisted through the plugin Store (colors, fonts, zoom,
+  sounds, window opacity/size, background path/opacity/blur/fit, rainbow target, export/import).
+  Host-owned fields are also written to OpenCode Rune's `infinite-look.json` through the sidecar
+  `/look` endpoint. Stock Rune 2.67.0 reads that file at launch only: close and reopen Rune to
+  apply a change made here (Rune's own Personalization dialog applies its own edits immediately).
+- **Providers**: DeepAI key + login, OmniRoute URL/key, ensure, refresh, status.
+- **AGENTS.md**: Auto JB on/off, bundled and saved presets, instruction editor, save/reset/preset
+  save/delete.
 
-- Title bar item: `infinite <MODE>[:<ENGINE>] <exit-ip or rotating>` or `infinite stopped`.
-- Infinite side panel: enabled/stopped, mode, route engine, exit, proxy, spent exits, WARP/Tor
-  availability, and buttons Start, Stop, Rotate now, Auto, WARP, Tor, Proxies, Direct, Refresh.
-- Commands: `Infinite: status`, `Infinite: rotate exit IP now`, `Infinite: set mode`.
-- GUI half is CommonJS Psychoscript (`gui/init.js`, `entry = "init.js"` in `gui/plugin.toml`), as
-  required by the Desktop plugin contract.
+## Wallpaper with stock OpenCode Rune 2.67.0
 
-## Build and run manually
+The wallpaper is a host feature: OpenCode Rune paints the picture or video behind the window from
+its own look file. The plugin cannot paint behind the window itself, so it writes the host fields
+into that file and lets Rune read them:
+
+1. In **Settings -> Infinite -> Personalization** set the background path, interface opacity,
+   blur, fit and pause state. Each change is merged into
+   `%APPDATA%\rune-opencode\infinite\infinite-look.json` (stable channel
+   `%APPDATA%\rune-opencode.stable\infinite\infinite-look.json`); unknown keys are preserved and
+   values are clamped like the host's `load_look`.
+2. **Close and reopen OpenCode Rune.** Stock Rune reads the look file once at launch and has no
+   watcher, so the new background appears on the next start.
+3. Rune's own **Personalization** tab still applies its edits live. Do not touch those controls
+   between a plugin-side write and the restart: Rune saves its in-memory look on each of its own
+   edits and would overwrite the pending plugin values.
+4. Rune's own **Import** button preserves the background path the running window already has and
+   rewrites the look file, so it cannot apply a pending background path — restart for that.
+5. Official `ai.opencode.desktop` 2.6.6 has no native infinite wallpaper renderer. The file is
+   still written there, but nothing paints it.
+
+An `/look` write returns the exact path in `path`, so the plugin panel shows which Rune profile
+it wrote.
+
+## Sidecar control API (127.0.0.1:18130)
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/status` | mode, active route, exit IP, proxy, rotating/recovering, burned count, options |
+| GET/POST | `/options` | read or replace the full saved option set (POST merges omitted keys to defaults) |
+| GET | `/env` | service env (proxy vars + Auto JB config content) |
+| GET | `/tokens` | token stats (`allTime`, `ipTokens`, `ip`, `ipCount`); totals reconcile from `opencode.db` every 15 s |
+| GET | `/history` | last 10 connection changes |
+| POST | `/defaults` | restore default options |
+| POST | `/rotate`, `/new-ip` | find and apply a fresh exit IP |
+| POST | `/mode?mode=...` | switch mode (AUTO calls auto-connect) |
+| POST | `/clear-burned` | forget used exit IPs |
+| POST | `/check-ip` | live exit IP check |
+| GET | `/diagnostics` | engine log + route tails |
+| POST | `/prepare`, `/cancel` | boot tunnel start, cancel running rotation |
+| POST | `/auto-route?on=1\|0`, `/auto-connect` | Auto routing controls |
+| POST | `/force-unlock`, GET `/lock-holder` | rotation lock controls |
+| GET/POST | `/providers*` | provider status, ensure, save, DeepAI login |
+| GET/POST | `/agents-md*` | Auto JB state, content, presets, enabled toggle |
+| GET/POST | `/look` | read or merge/update OpenCode Rune's host `infinite-look.json` (clamped, unknown keys preserved) |
+| POST | `/stop` | stop helper processes and the sidecar |
+
+## State and logs
+
+`%APPDATA%\opencode-infinite-plugin\` on Windows (`~/.config/opencode-infinite-plugin/`
+elsewhere, `INFINITE_STATE_DIR` overrides all three paths for tests):
+
+- `infinite.json`: options and spent exits
+- `infinite-tokens.json`: token totals reconciled from `opencode.db`
+- `infinite-history.json`: last 10 connection changes
+- `state.json`, `warp-direct.*`, `tor/`: route state, WARP profile/config/log, Tor config/data
+
+## Build manually
 
 ```powershell
 cd plugin\sidecar
@@ -139,40 +159,43 @@ cargo build --release --locked
 copy target\release\infinite-sidecar.exe bin\
 ```
 
-The sidecar looks for itself in `plugin\sidecar\bin\infinite-sidecar.exe` (override with
-`INFINITE_SIDECAR`). `wireproxy.exe` is found beside the sidecar or in an installed Rune resources
-folder (`INFINITE_WIREPROXY` overrides); `tor.exe` is found under `sidecar\bin\tor`, an installed
-Rune resources folder, or `PATH` (`INFINITE_TOR` overrides).
+Environment overrides: `INFINITE_SIDECAR` (binary path), `INFINITE_STATE_DIR` (isolated state),
+`INFINITE_WIREPROXY`, `INFINITE_TOR`.
 
-The sidecar control API:
+## Runtime refresh
 
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/status` | enabled flag, requested mode, active engine, route, exit IP, spent count, availability |
-| POST | `/rotate?attempts=N[&mode=...]` | find and apply a new exit (refused while stopped) |
-| POST | `/mode?mode=AUTO\|WARP\|TOR\|PROXY\|DIRECT` | switch mode; WARP/TOR establish a route; non-DIRECT modes enable recovery |
-| POST | `/enable` | enable recovery; a stopped session returns in AUTO |
-| POST | `/disable` | disable recovery, drop the route and stop helper tunnels |
-| POST | `/clear-burned` | forget spent exits |
-| POST | `/stop` | shut down helper processes and the sidecar process itself |
+The sidecar runs inside the host process, so the plugin re-syncs `/env` before each prompt, after
+mode, rotation and Auto JB commands, and on the 10 s watchdog; unload or sidecar loss restores the
+original process values. The host reads `OPENCODE_CONFIG_CONTENT` only at server start, so Auto JB
+instructions are also carried into model requests through the session `context` hook, and skipped
+when the host instruction loader already includes the same file.
 
-## State and logs
+## Known limits of the plugin API
 
-`%APPDATA%\opencode-infinite-plugin\` on Windows (`~/.config/opencode-infinite-plugin/` elsewhere,
-`INFINITE_STATE_DIR` overrides):
+- No window-backdrop hook in the plugin API, so the plugin writes the background image/video
+  path, opacity, blur, fit and pause state into OpenCode Rune's host look file
+  (`%APPDATA%\rune-opencode\infinite\infinite-look.json`, stable channel
+  `%APPDATA%\rune-opencode.stable\infinite\infinite-look.json`). Stock Rune 2.67.0 paints the
+  wallpaper from that file at launch only: apply a plugin-side edit by closing and reopening
+  Rune (Rune's own Personalization dialog edits live; its Import keeps the running window's
+  background and rewrites the file). Live plugin writes would need a watcher in the Rune host.
+  Official `ai.opencode.desktop` 2.6.6 has no native infinite wallpaper renderer, so the file is
+  written but not painted there.
+- `Theme` is read-only and there is no global zoom or host-window opacity setter: theme choice,
+  zoom percent and native window opacity are stored/summarized rather than applied host-wide.
+- Token totals come from `opencode.db`; the per-IP bucket needs the fork host's SSE usage stream,
+  which the plugin API does not expose, so `ipTokens` stays empty in the plugin build.
+- Auto-resume of paused `/goal` chats is owned by the fork engine; the plugin's auto-resume runs
+  on `session.execution.failed` after a successful rotation (when Auto-rotate is on). A synthetic
+  `continue` (`ctx.session.synthetic`, `metadata.autoResume = true`) wakes the session without an
+  extra user bubble. Rotation always skips the new-IP probe (about 3 to 4 s instead of about 7 s);
+  if the new IP is already limited the next failure rotates again, and the retry hook still retries
+  the same request immediately when the host invokes it. Trailing `continue` turns that failed
+  without returning content are reverted back to the first barren `continue` before the next resume;
+  a `continue` that produced output is never reverted. The engine waits for the session to go idle
+  and retries `revert/stage` on HTTP 409 so cleanup is not skipped while the session is active.
+- Win+H dictation is triggered through `Process.RunAsync` (`keybd_event`), so it needs Windows.
 
-- `state.json`: enabled/stopped flag, requested mode, active route, spent exits
-- `warp-direct.json`, `warp-direct.conf`, `warp-direct.log`: WARP profile, wireproxy config, log
-- `tor/`: `torrc`, Tor data directory, `tor.log`, control cookie
+## License
 
-## Update resilience and notes
-
-- The plugin lives in its own folder and is referenced by `opencode.json`; updating OpenCode does
-  not overwrite it.
-- All integration points are documented plugin surfaces: server `Plugin.define`, TUI `./tui`,
-  Desktop `./gui-experimental` -> `gui/plugin.toml`, and loopback HTTP to the sidecar.
-- The sidecar is a standalone Rust binary; OpenCode upgrades do not touch it.
-- The retry hook assumes the server runtime honours `HTTPS_PROXY` at request time (Bun builds do).
-- Free public proxies are short-lived; the gate verifies each winner and the next limit rotates
-  again if a route dies later.
-- License: GPL-3.0-only, matching the upstream engine this plugin follows.
+GPL-3.0-only, matching the engine it bundles.

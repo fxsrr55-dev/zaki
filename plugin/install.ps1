@@ -16,8 +16,7 @@ param(
     [switch]$Run,
     [switch]$Smoke,
     [switch]$SkipBuild,
-    [switch]$SkipRegister,
-    [switch]$NoRestart
+    [switch]$SkipRegister
 )
 
 $ErrorActionPreference = 'Stop'
@@ -142,10 +141,50 @@ function Install-Tor {
     }
 }
 
+function Install-TorPluggableTransports {
+    $src = Join-Path (Split-Path -Parent $pluginDir) 'opencode-app\resources\tor\Tor\pluggable_transports'
+    $dst = Join-Path $binDir 'tor\pluggable_transports'
+    if (-not (Test-Path -LiteralPath $src -PathType Container)) { return }
+    New-Item -ItemType Directory -Force -Path $dst | Out-Null
+    Copy-Item -Path (Join-Path $src '*') -Destination $dst -Recurse -Force
+    Step "Staged Tor pluggable transports in $dst"
+}
+
+function Install-Psiphon {
+    $target = Join-Path $binDir 'psiphon-tunnel-core.exe'
+    if (Test-Path -LiteralPath $target) { return }
+    Step 'Downloading official psiphon-tunnel-core.exe (Psiphon-Labs/psiphon-tunnel-core-binaries, pinned and verified)'
+    $url = 'https://raw.githubusercontent.com/Psiphon-Labs/psiphon-tunnel-core-binaries/5ef8dc79dc7cb19b0db998bbe6c595e856f49439/windows/psiphon-tunnel-core-i686.exe'
+    $want = '1e211bdd7a584faa9f9bad345595ed57249e6b867d17bb5da4c70a6f0e041db4'
+    $download = Join-Path $env:TEMP ('psiphon-tunnel-core-' + [guid]::NewGuid().ToString('N') + '.exe')
+    try {
+        Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $download -TimeoutSec 180
+        $have = (Get-FileHash -LiteralPath $download -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($have -ne $want) {
+            Write-Warning "psiphon-tunnel-core.exe checksum mismatch ($have); skipping install"
+            return
+        }
+        Move-Item -LiteralPath $download -Destination $target -Force
+    } catch {
+        Write-Warning "Could not download psiphon-tunnel-core.exe: $($_.Exception.Message)"
+    } finally {
+        Remove-Item -LiteralPath $download -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Check-NativeAddon {
+    $addon = Join-Path $pluginDir 'native\deepai-machine-rs\deepai_machine_rs.node'
+    if (-not (Test-Path -LiteralPath $addon -PathType Leaf)) {
+        Write-Warning "DeepAI native addon missing: $addon (DeepAI provider will fall back without hardware machine header)."
+    }
+}
+
 function Install-Sidecar {
     $binary = Join-Path $binDir 'infinite-sidecar.exe'
     $inputs = @()
     $inputs += Get-ChildItem -LiteralPath (Join-Path $sidecarDir 'src') -File
+    $inputs += Get-ChildItem -LiteralPath (Join-Path $sidecarDir 'vendor') -Recurse -File -ErrorAction SilentlyContinue
+    $inputs += Get-ChildItem -LiteralPath (Join-Path $sidecarDir 'resources') -Recurse -File -ErrorAction SilentlyContinue
     $inputs += Get-Item -LiteralPath (Join-Path $sidecarDir 'Cargo.toml')
     if (Test-Path -LiteralPath (Join-Path $sidecarDir 'Cargo.lock')) {
         $inputs += Get-Item -LiteralPath (Join-Path $sidecarDir 'Cargo.lock')
@@ -166,6 +205,24 @@ function Install-Sidecar {
         Copy-Item -LiteralPath (Join-Path $sidecarDir 'target\release\infinite-sidecar.exe') -Destination $binary -Force
     }
     if (-not (Test-Path -LiteralPath $binary)) { throw "sidecar binary missing: $binary" }
+}
+
+function Install-Agents {
+    $source = Join-Path (Split-Path -Parent $pluginDir) 'agents'
+    $target = Join-Path $binDir 'agents'
+    if (-not (Test-Path -LiteralPath $source -PathType Container)) { return }
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    $changed = $false
+    foreach ($file in (Get-ChildItem -LiteralPath $source -File -Filter '*.md' -ErrorAction SilentlyContinue)) {
+        $dest = Join-Path $target $file.Name
+        $same = (Test-Path -LiteralPath $dest -PathType Leaf) -and
+            ((Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash -eq (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash)
+        if (-not $same) {
+            Copy-Item -LiteralPath $file.FullName -Destination $dest -Force
+            $changed = $true
+        }
+    }
+    if ($changed) { Step "Staged Auto JB presets in $target" }
 }
 
 function Register-Plugin {
@@ -209,45 +266,44 @@ function Register-Plugin {
     }
 }
 
-function Restart-BackgroundService {
-    $opencode = Get-Command opencode -ErrorAction SilentlyContinue
-    if (-not $opencode) { return }
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    & $opencode.Source service status *> $null
-    $running = ($LASTEXITCODE -eq 0)
-    $ErrorActionPreference = $previous
-    if (-not $running) { return }
-    Step 'Restarting the OpenCode background service so it loads the current plugin'
-    & $opencode.Source service restart *> $null
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host 'warning: opencode service restart failed; restart OpenCode manually.' -ForegroundColor Yellow
-    }
-}
-
 function Invoke-Smoke {
     Step 'Smoke test: starting sidecar with a temporary state directory'
     $tmp = Join-Path $env:TEMP ('oc-infinite-smoke-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
     $oldState = $env:INFINITE_STATE_DIR
+    $oldLookDir = $env:INFINITE_HOST_LOOK_DIR
+    $oldPort = $env:INFINITE_CONTROL_PORT
     $env:INFINITE_STATE_DIR = $tmp
+    $env:INFINITE_HOST_LOOK_DIR = $tmp
+    $env:INFINITE_CONTROL_PORT = '18139'
+    $control = 'http://127.0.0.1:18139'
     $proc = Start-Process -FilePath (Join-Path $binDir 'infinite-sidecar.exe') -PassThru -WindowStyle Hidden
     try {
         $status = $null
         foreach ($i in 1..40) {
             Start-Sleep -Milliseconds 250
             try {
-                $status = Invoke-RestMethod -Uri 'http://127.0.0.1:18130/status' -TimeoutSec 2
+                $status = Invoke-RestMethod -Uri "$control/status" -TimeoutSec 2
                 if ($status.ok) { break }
             } catch { }
         }
-        if (-not $status -or -not $status.ok) { throw 'sidecar did not answer on 127.0.0.1:18130' }
-        Write-Host ("sidecar: mode={0} tor={1} warp_tunnel={2} warp_app={3}" -f $status.mode, $status.tor, $status.warp_direct, $status.warp)
+        if (-not $status -or -not $status.ok) { throw 'sidecar did not answer on 127.0.0.1:18139' }
+        $tokens = Invoke-RestMethod -Uri "$control/tokens" -TimeoutSec 5
+        $history = Invoke-RestMethod -Uri "$control/history" -TimeoutSec 5
+        $options = Invoke-RestMethod -Uri "$control/options" -TimeoutSec 5
+        $look = Invoke-RestMethod -Uri "$control/look" -TimeoutSec 5
+        if (-not $look.ok) { throw 'sidecar /look did not answer' }
+        $saved = Invoke-RestMethod -Method Post -Uri "$control/look" -ContentType 'application/json' -Body '{"bgOpacity":42}' -TimeoutSec 5
+        if (-not $saved.ok -or $saved.look.bgOpacity -ne 42) { throw 'sidecar /look did not persist the test look' }
+        Write-Host ("sidecar: mode={0} active={1} ip={2} warp_tunnel={3} tokens_all={4} ip_buckets={5} history={6} auto={7} attempts={8} look={9}" -f `
+            $status.mode, $status.active, $status.ip, $status.warp_direct, $tokens.allTime.total, $tokens.ipCount, @($history.history).Count, $options.auto, $options.attempts, $look.path)
     } finally {
-        try { Invoke-RestMethod -Method Post -Uri 'http://127.0.0.1:18130/stop' -TimeoutSec 10 | Out-Null } catch { }
+        try { Invoke-RestMethod -Method Post -Uri "$control/stop" -TimeoutSec 10 | Out-Null } catch { }
         Start-Sleep -Milliseconds 300
         Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
         $env:INFINITE_STATE_DIR = $oldState
+        if ($null -eq $oldLookDir) { Remove-Item Env:INFINITE_HOST_LOOK_DIR -ErrorAction SilentlyContinue } else { $env:INFINITE_HOST_LOOK_DIR = $oldLookDir }
+        if ($null -eq $oldPort) { Remove-Item Env:INFINITE_CONTROL_PORT -ErrorAction SilentlyContinue } else { $env:INFINITE_CONTROL_PORT = $oldPort }
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
@@ -255,8 +311,11 @@ function Invoke-Smoke {
 Install-Sidecar
 Install-Wireproxy
 Install-Tor
+Install-TorPluggableTransports
+Install-Psiphon
+Install-Agents
+Check-NativeAddon
 if (-not $SkipRegister) { Register-Plugin }
-if (-not $NoRestart -and (-not $SkipRegister -or $Run)) { Restart-BackgroundService }
 if ($Smoke) { Invoke-Smoke }
 
 Write-Host ''
