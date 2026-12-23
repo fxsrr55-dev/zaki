@@ -340,18 +340,44 @@ function renderStatus(view, env, kind) {
           )
         : [ui.text("No changes yet.", { size: 12, color: tc(ui, "weak") })];
 
-    const tokenLines = state.tokens
+    const t = state.tokens || null;
+    const tokenLines = t
         ? [
-              statLine(ui, "All time", `${tokenCompact(state.tokens.allTime?.total)} (${tokenExact(state.tokens.allTime?.total)})`),
-              statLine(ui, "Input", tokenExact(state.tokens.allTime?.input)),
-              statLine(ui, "Output", tokenExact(state.tokens.allTime?.output)),
-              statLine(ui, "Reasoning", tokenExact(state.tokens.allTime?.reasoning)),
-              statLine(ui, "Cache read", tokenExact(state.tokens.allTime?.cacheRead)),
-              statLine(ui, "Cache write", tokenExact(state.tokens.allTime?.cacheWrite)),
-              statLine(ui, "This IP", `${tokenCompact(state.tokens.ipTokens?.total)} (${tokenExact(state.tokens.ipTokens?.total)})${state.tokens.ip ? ` \u00b7 ${state.tokens.ip}` : ""}`),
-              statLine(ui, "IP changes", state.tokens.ipCount != null && Number.isFinite(Number(state.tokens.ipCount)) ? state.tokens.ipCount : "not available"),
+              statLine(ui, "All time", `${tokenCompact(t.allTime?.total)} (${tokenExact(t.allTime?.total)})`),
+              statLine(ui, "Input", tokenExact(t.allTime?.input)),
+              statLine(ui, "Output", tokenExact(t.allTime?.output)),
+              statLine(ui, "Reasoning", tokenExact(t.allTime?.reasoning)),
+              statLine(ui, "Cache read", tokenExact(t.allTime?.cacheRead)),
+              statLine(ui, "Cache write", tokenExact(t.allTime?.cacheWrite)),
+              statLine(ui, "This IP", `${tokenCompact(t.ipTokens?.total)} (${tokenExact(t.ipTokens?.total)})${t.ip ? ` \u00b7 ${t.ip}` : ""}`),
+              statLine(ui, "IP changes", t.ipCount != null && Number.isFinite(Number(t.ipCount)) ? t.ipCount : "not available"),
+              statLine(ui, "Open limit events", t.openLimitEvents != null ? t.openLimitEvents : 0),
+              statLine(ui, "Last recovery", fmt.formatDuration(t.latestRecoveryMs)),
+              statLine(ui, "Avg recovery", fmt.formatDuration(t.avgRecoveryMs)),
           ]
         : [ui.text("Token statistics not loaded yet.", { size: 12, color: tc(ui, "weak") })];
+
+    const limitEvents = t && Array.isArray(t.limitEvents) ? t.limitEvents : [];
+    const limitLines = limitEvents.length
+        ? limitEvents.slice(-8).reverse().map((e, i) =>
+              ui.text(fmt.limitEventLine(e), { key: `inf-limit-${i}`, size: 12, color: e.recoveredAt ? tc(ui, "weak") : tc(ui, "warning"), wrap: true }),
+          )
+        : [ui.text("No limit events recorded yet.", { size: 12, color: tc(ui, "weak") })];
+
+    const perExit = t && Array.isArray(t.perExit) ? t.perExit : [];
+    const exitLines = perExit.length
+        ? perExit.slice(0, 8).map((e, i) => {
+              const rate = Number(e.successRate);
+              const pct = Number.isFinite(rate) ? `${Math.round(rate * 100)}%` : "n/a";
+              return ui.text(`${e.ip || "unknown"} \u00b7 ok ${e.ok ?? 0}/${e.total ?? 0} \u00b7 ${pct}`, {
+                  key: `inf-exit-${i}`,
+                  size: 12,
+                  color: tc(ui, "weak"),
+                  tabular: true,
+                  wrap: true,
+              });
+          })
+        : [ui.text("No exit history yet.", { size: 12, color: tc(ui, "weak") })];
 
     const detailsChildren = [
         statLine(ui, "Spent exits", s.burned),
@@ -376,6 +402,8 @@ function renderStatus(view, env, kind) {
         ].filter(Boolean)),
         card(ui, "inf-card-live", "Live route", "Engine state behind the summary.", detailsChildren),
         card(ui, "inf-card-tokens", "Tokens", "Usage the engine watched on this machine.", tokenLines),
+        card(ui, "inf-card-limit-events", "Limit events & recovery", "Provider limit hits and how long recovery took.", limitLines),
+        card(ui, "inf-card-exit-health", "Exit health", "Success rate per exit IP from connection history.", exitLines),
         card(ui, "inf-card-history", "Recent connection changes", "The last ten changes on this computer.", historyLines),
         card(ui, "inf-card-shortcuts", "More", "", [
             ui.row({ w: "full", gap: 6, wrap: true, align: "center" }, [
@@ -427,6 +455,31 @@ function renderTokens(view, env) {
               statTile(ui, "inf-tk-ipcount", "IP changes", t.ipCount != null && Number.isFinite(Number(t.ipCount)) ? t.ipCount : "not available", "Exit switches this run"),
           ]
         : [ui.text("Token statistics not loaded yet.", { size: 12, color: tc(ui, "weak") })];
+    const perExit = t && Array.isArray(t.perExit) ? t.perExit : [];
+    const exitLines = perExit.length
+        ? perExit.slice(0, 12).map((e, i) => {
+              const rate = Number(e.successRate);
+              const pct = Number.isFinite(rate) ? `${Math.round(rate * 100)}%` : "n/a";
+              return ui.text(`${e.ip || "unknown"} \u00b7 ok ${e.ok ?? 0}/${e.total ?? 0} \u00b7 ${pct}`, {
+                  key: `inf-tk-exit-${i}`,
+                  size: 12,
+                  color: tc(ui, "weak"),
+                  tabular: true,
+                  wrap: true,
+              });
+          })
+        : [ui.text("No exit history yet.", { size: 12, color: tc(ui, "weak") })];
+
+    const summary = t
+        ? [
+              ui.row({ w: "full", gap: 8, wrap: true, align: "center" }, [
+                  statTile(ui, "inf-tk-open-limits", "Open limit events", t.openLimitEvents != null ? t.openLimitEvents : 0, "Still recovering"),
+                  statTile(ui, "inf-tk-latest-rec", "Last recovery", fmt.formatDuration(t.latestRecoveryMs), "Most recent limit recovery"),
+                  statTile(ui, "inf-tk-avg-rec", "Avg recovery", fmt.formatDuration(t.avgRecoveryMs), "Across recovered events"),
+              ]),
+          ]
+        : [];
+
     return ui.col({ key: "inf-tokens-body", w: "full", gap: 12 }, [
         ui.row({ w: "full", gap: 6, align: "center", wrap: true }, [
             button(ui, "inf-tokens-refresh", "Refresh", { onPress: () => actions.loadTokens() }),
@@ -438,7 +491,12 @@ function renderTokens(view, env) {
         t
             ? ui.col({ key: "inf-tokens-grid", w: "full", cols: 2, gap: 8 }, tiles)
             : tiles[0],
-    ]);
+        ...summary,
+        t
+            ? card(ui, "inf-tk-limit-card", "Limit events & recovery", "Provider limit hits and recovery durations.", limitLines)
+            : null,
+        t ? card(ui, "inf-tk-exit-card", "Exit health", "Success rate per exit IP.", exitLines) : null,
+    ].filter(Boolean));
 }
 
 module.exports = { renderStatus, renderTokens, diagnosticsText, ROUTE_INFO };

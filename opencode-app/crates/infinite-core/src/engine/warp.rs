@@ -41,6 +41,11 @@ fn warp_exe() -> String {
     on_path("warp-cli")
 }
 
+pub(super) fn client_installed() -> bool {
+    let exe = warp_exe();
+    !exe.is_empty() && Path::new(&exe).exists()
+}
+
 pub(super) async fn run_warp(args: &[&str]) -> (bool, String) {
     let exe = warp_exe();
     let mut full = vec!["--accept-tos"];
@@ -556,13 +561,22 @@ pub(super) async fn warp_direct_start(
                     if super::is_cancelled(cancel_at) || first_err == "Stopped." {
                         return Err("Stopped.".into());
                     }
-                    if let Ok(backup) = register_warp_profile().await {
+                    if !registration_blocked()
+                        && let Ok(backup) = register_warp_profile().await
+                    {
                         if super::is_cancelled(cancel_at) {
                             return Err("Stopped.".into());
                         }
                         let backup = seed_endpoint(backup, preferred_ep.as_deref());
                         if let Ok(found) = try_profile_endpoints(
-                            &exe, &conf_f, &log_f, &state_f, port, &backup, None, cancel_at,
+                            &exe,
+                            &conf_f,
+                            &log_f,
+                            &state_f,
+                            port,
+                            &backup,
+                            Some(4),
+                            cancel_at,
                         )
                         .await
                         {
@@ -606,6 +620,11 @@ pub(super) async fn warp_direct_start(
             Some(p) => p,
             None => seed_endpoint(register_warp_profile().await?, preferred_ep.as_deref()),
         };
+        let first_limit = if registration_blocked() {
+            Some(3)
+        } else {
+            Some(5)
+        };
         return match try_profile_endpoints(
             &exe,
             &conf_f,
@@ -613,7 +632,7 @@ pub(super) async fn warp_direct_start(
             &state_f,
             port,
             &profile,
-            Some(5),
+            first_limit,
             cancel_at,
         )
         .await
@@ -623,10 +642,12 @@ pub(super) async fn warp_direct_start(
                 if super::is_cancelled(cancel_at) || first_err == "Stopped." {
                     return Err("Stopped.".into());
                 }
-                if let Ok(fresh) = register_warp_profile().await {
+                if !registration_blocked()
+                    && let Ok(fresh) = register_warp_profile().await
+                {
                     let fresh = seed_endpoint(fresh, preferred_ep.as_deref());
                     if let Ok(found) = try_profile_endpoints(
-                        &exe, &conf_f, &log_f, &state_f, port, &fresh, None, cancel_at,
+                        &exe, &conf_f, &log_f, &state_f, port, &fresh, Some(4), cancel_at,
                     )
                     .await
                     {
@@ -634,9 +655,10 @@ pub(super) async fn warp_direct_start(
                     }
                 }
                 if used_cached
+                    && !registration_blocked()
                     && !super::is_cancelled(cancel_at)
                     && let Ok(found) = try_profile_endpoints(
-                        &exe, &conf_f, &log_f, &state_f, port, &profile, None, cancel_at,
+                        &exe, &conf_f, &log_f, &state_f, port, &profile, Some(4), cancel_at,
                     )
                     .await
                 {
@@ -647,11 +669,52 @@ pub(super) async fn warp_direct_start(
         };
     }
 
-    warp_direct_stop().await;
+    let prev_profile = read_cached_profile(&state_f);
     if force_new {
-        let _ = std::fs::remove_file(&state_f);
+        // Register BEFORE dropping active tunnels, stopping wireproxy, or replacing
+        // warp-direct.json: an HTTP 429 or outage on /reg keeps the live tunnel serving
+        // instead of failing the gate with 502 Bad Gateway for the entire cooldown.
+        let fresh = register_warp_profile().await?;
+        if super::is_cancelled(cancel_at) {
+            return Err("Stopped.".into());
+        }
+        drop_gate_tunnels();
+        warp_direct_stop().await;
+        return match try_profile_endpoints(
+            &exe, &conf_f, &log_f, &state_f, port, &fresh, None, cancel_at,
+        )
+        .await
+        {
+            Ok(found) => {
+                write_state_profile(&state_f, &fresh);
+                Ok(found)
+            }
+            Err(first_err) => {
+                if super::is_cancelled(cancel_at) || first_err == "Stopped." {
+                    return Err("Stopped.".into());
+                }
+                if let Some(prev) = prev_profile
+                    && !super::is_cancelled(cancel_at)
+                    && try_profile_endpoints(
+                        &exe, &conf_f, &log_f, &state_f, port, &prev, None, cancel_at,
+                    )
+                    .await
+                    .is_ok()
+                {
+                    if let Ok(mut g) = st().lock() {
+                        g.warp_tunnel = true;
+                    }
+                    return Err(format!(
+                        "Could not get a new WARP address ({first_err}). The previous WARP connection is still on."
+                    ));
+                }
+                Err(first_err)
+            }
+        };
     }
-    let profile = match read_cached_profile(&state_f) {
+
+    warp_direct_stop().await;
+    let profile = match prev_profile {
         Some(p) => p,
         None => {
             let p = register_warp_profile().await?;
@@ -798,7 +861,7 @@ fn warp_engine() -> String {
 async fn should_warp_direct() -> bool {
     let engine = warp_engine();
     if engine == "builtin" {
-        return warp_tunnel_path().exists();
+        return true;
     }
     if engine == "auto" {
         let (prefer_client, client_down) = st()
@@ -823,12 +886,14 @@ async fn connect_builtin(force_new: bool, cancel_at: Option<u64>) -> (Value, Opt
     if super::is_cancelled(cancel_at) {
         return (serde_json::json!({ "ok": false, "stopped": true, "message": "Stopped." }), None);
     }
-    if force_new && !warp_stable() {
-        drop_gate_tunnels();
-    }
     let found = match warp_direct_start(WARP_DIRECT_PORT, force_new, cancel_at).await {
         Ok(f) => f,
         Err(e) => {
+            if !super::local_listening(WARP_DIRECT_PORT)
+                && let Ok(mut g) = st().lock()
+            {
+                g.warp_tunnel = false;
+            }
             let stopped = e == "Stopped." || super::is_cancelled(cancel_at);
             return (
                 serde_json::json!({ "ok": false, "stopped": stopped, "message": e }),
@@ -1077,7 +1142,7 @@ pub(super) fn registration_blocked() -> bool {
     now_ms() < REG_BLOCKED_UNTIL.load(Ordering::Relaxed)
 }
 
-fn registration_blocked_remaining_ms() -> u64 {
+pub(super) fn registration_blocked_remaining_ms() -> u64 {
     REG_BLOCKED_UNTIL.load(Ordering::Relaxed).saturating_sub(now_ms())
 }
 
@@ -1118,6 +1183,24 @@ async fn new_warp_registration_cancellable(cancel_at: Option<u64>) -> (Value, Op
     }
     if should_warp_direct().await {
         if registration_blocked() {
+            // Keep a live wireproxy tunnel running instead of tearing it down and probing
+            // endpoints for tens of seconds just to report HTTP 429 cooldown.
+            let alive = tokio::task::spawn_blocking(|| super::local_listening(WARP_DIRECT_PORT))
+                .await
+                .unwrap_or(false);
+            if alive {
+                if let Ok(mut g) = st().lock() {
+                    g.warp_tunnel = true;
+                }
+                return (
+                    serde_json::json!({
+                        "ok": false,
+                        "rateLimited": true,
+                        "message": registration_blocked_message(),
+                    }),
+                    None,
+                );
+            }
             let (mut res, loc) = connect_builtin(false, cancel_at).await;
             if res["stopped"].as_bool() != Some(true) {
                 res["ok"] = Value::Bool(false);

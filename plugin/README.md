@@ -103,6 +103,9 @@ The config backup is written once as `opencode.json.bak-opencode-infinite`.
 | `/infinite forget` | forget used exit IPs |
 | `/infinite diagnostics` | print the engine log |
 | `/infinite agents [on\|off]` | Auto JB status or toggle |
+| `/infinite tokens` | token totals per IP, limit events, recovery times and exit health |
+| `/infinite dashboard` | dashboard summary of tokens, limit timeline and per-exit success rates |
+| `/infinite export` | JSON export of token totals, connection history, limit events and exit stats |
 
 ## Desktop settings dialog
 
@@ -159,8 +162,10 @@ a Psychoscript GUI half has no filesystem access; the TUI and `install.ps1 -Smok
 | GET | `/status` | mode, active route, exit IP, proxy, rotating/recovering, burned count, options |
 | GET/POST | `/options` | read or replace the full saved option set (POST merges omitted keys to defaults) |
 | GET | `/env` | service env (proxy vars + Auto JB config content) |
-| GET | `/tokens` | token stats (`allTime`, `ipTokens`, `ip`, `ipCount`); totals reconcile from `opencode.db` every 15 s |
-| GET | `/history` | last 10 connection changes |
+| GET | `/tokens` | token stats (`allTime`, `ipTokens`, `ip`, `ipCount`), open limit events, recovery timings and per-exit success rates; totals reconcile from `opencode.db` every 15 s |
+| GET | `/dashboard` | dashboard summary: token totals, limit events timeline, recovery timings and per-exit success rates |
+| GET | `/export` | JSON export of token totals, last 100 connection changes, limit events and per-exit stats |
+| GET | `/history` | last 100 connection changes |
 | POST | `/defaults` | restore default options |
 | POST | `/rotate`, `/new-ip` | find and apply a fresh exit IP |
 | POST | `/mode?mode=...` | switch mode (AUTO calls auto-connect) |

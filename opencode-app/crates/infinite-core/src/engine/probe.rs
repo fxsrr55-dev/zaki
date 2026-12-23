@@ -465,6 +465,51 @@ pub(super) async fn cleanup_probe_sessions_impl() -> Result<f64, String> {
     Ok(removed)
 }
 
+async fn fetch_active_session_map(
+    client: &reqwest::Client,
+    base: &str,
+    auth: &Option<String>,
+) -> Option<Value> {
+    let mut req = client.get(format!("{base}/api/session/active"));
+    if let Some(a) = auth {
+        req = req.header("Authorization", a);
+    }
+    let res = req.send().await.ok()?;
+    if !res.status().is_success() {
+        return None;
+    }
+    let body: Value = res.json().await.ok()?;
+    body.get("data").filter(|v| v.is_object()).cloned()
+}
+
+/// A revert is only accepted once the session is idle; the host answers 409 while it runs.
+/// Poll `/api/session/active` like the plugin does, so cleanup is not silently skipped.
+async fn wait_for_session_idle(
+    client: &reqwest::Client,
+    base: &str,
+    auth: &Option<String>,
+    session_id: &str,
+    max_ms: u64,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(max_ms);
+    loop {
+        let active = fetch_active_session_map(client, base, auth).await;
+        if let Some(ref map) = active
+            && map.get(session_id).is_none()
+        {
+            return true;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    match fetch_active_session_map(client, base, auth).await {
+        Some(map) => map.get(session_id).is_none(),
+        None => true,
+    }
+}
+
 pub(super) async fn clean_trailing_retries(session_id: &str) -> bool {
     let (base, pass) = st()
         .lock()
@@ -477,6 +522,7 @@ pub(super) async fn clean_trailing_retries(session_id: &str) -> bool {
     let enc = percent_encode_component(session_id);
     let base_url = format!("{base}/api/session/{enc}");
     let auth = pass.map(|p| format!("Basic {}", STANDARD.encode(format!("opencode:{p}"))));
+    let idle = wait_for_session_idle(&client, &base, &auth, session_id, 4_000).await;
     let mut req = client.get(format!("{base_url}/message?limit=100&order=desc"));
     if let Some(a) = &auth {
         req = req.header("Authorization", a);
@@ -502,16 +548,42 @@ pub(super) async fn clean_trailing_retries(session_id: &str) -> bool {
     let Ok(Some(target_id)) = find_trailing_barren_resume_id(raw_msgs) else {
         return false;
     };
-    let mut stage_req = client
-        .post(format!("{base_url}/revert/stage"))
-        .json(&serde_json::json!({ "messageID": target_id, "files": false }));
-    if let Some(a) = &auth {
-        stage_req = stage_req.header("Authorization", a);
-    }
-    let Ok(stage_res) = stage_req.send().await else {
+    if !idle {
+        eprintln!("[infinite] skipped revert in {session_id}: session is still active");
         return false;
-    };
-    if !stage_res.status().is_success() {
+    }
+    let mut staged = false;
+    for attempt in 0..3 {
+        let mut stage_req = client
+            .post(format!("{base_url}/revert/stage"))
+            .json(&serde_json::json!({ "messageID": target_id, "files": false }));
+        if let Some(a) = &auth {
+            stage_req = stage_req.header("Authorization", a);
+        }
+        match stage_req.send().await {
+            Ok(r) if r.status().is_success() => {
+                staged = true;
+                break;
+            }
+            Ok(r) if r.status().as_u16() == 409 && attempt < 2 => {
+                if !wait_for_session_idle(&client, &base, &auth, session_id, 2_000).await {
+                    break;
+                }
+            }
+            Ok(r) => {
+                eprintln!(
+                    "[infinite] revert/stage failed for {session_id} ({target_id}): HTTP {}",
+                    r.status().as_u16()
+                );
+                return false;
+            }
+            Err(e) => {
+                eprintln!("[infinite] revert/stage failed for {session_id} ({target_id}): {e}");
+                return false;
+            }
+        }
+    }
+    if !staged {
         return false;
     }
     let mut commit_req = client
@@ -520,10 +592,20 @@ pub(super) async fn clean_trailing_retries(session_id: &str) -> bool {
     if let Some(a) = &auth {
         commit_req = commit_req.header("Authorization", a);
     }
-    commit_req
-        .send()
-        .await
-        .is_ok_and(|r| r.status().is_success())
+    match commit_req.send().await {
+        Ok(r) if r.status().is_success() => true,
+        Ok(r) => {
+            eprintln!(
+                "[infinite] revert/commit failed for {session_id}: HTTP {}",
+                r.status().as_u16()
+            );
+            false
+        }
+        Err(e) => {
+            eprintln!("[infinite] revert/commit failed for {session_id}: {e}");
+            false
+        }
+    }
 }
 
 /// Only auto-resume a paused `/goal` when its pause reason came from `provider.free-limit`.
@@ -921,9 +1003,9 @@ async fn hunt_chain(
         {
             continue;
         }
-        if load_saved().fast && force_probe != Some(true) {
+        if force_probe != Some(true) {
             let msg = format!(
-                "{} - not checked (fast mode)",
+                "{} - not checked",
                 net["message"].as_str().unwrap_or("")
             );
             return Ok(serde_json::json!({ "ok": true, "ip": net["ip"], "message": msg }));
