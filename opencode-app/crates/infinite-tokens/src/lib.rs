@@ -431,16 +431,18 @@ pub fn tracker_get_stats(
         db_synced: false,
     });
     let (store, dirty) = ensure_init(slot, &store_file, db_file.as_deref());
-    let clean_ip = ip.trim().to_string();
-    let ip_tokens = if clean_ip.is_empty() {
-        Counts::default().to_json()
+    // Usage recorded without a known exit IP lands in the "unknown" bucket; querying with an
+    // empty string used to miss it and report zero for the current-IP counter.
+    let clean_ip = if ip.trim().is_empty() {
+        "unknown".to_string()
     } else {
-        store
-            .by_ip
-            .get(&clean_ip)
-            .map(|e| e.counts.to_json())
-            .unwrap_or_else(|| Counts::default().to_json())
+        ip.trim().to_string()
     };
+    let ip_tokens = store
+        .by_ip
+        .get(&clean_ip)
+        .map(|e| e.counts.to_json())
+        .unwrap_or_else(|| Counts::default().to_json());
     Ok(serde_json::json!({
         "dirty": dirty,
         "stats": {
@@ -453,6 +455,9 @@ pub fn tracker_get_stats(
 }
 
 pub fn tracker_flush(id: f64, store_file: String) -> Result<Value, String> {
+    static FLUSH_LOCK: Mutex<()> = Mutex::new(());
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let _guard = FLUSH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let payload = {
         let mut map = trackers().lock().map_err(|e| e.to_string())?;
         let slot = map.entry(id as u64).or_insert(TrackerSlot {
@@ -468,16 +473,28 @@ pub fn tracker_flush(id: f64, store_file: String) -> Result<Value, String> {
     if let Some(parent) = target.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = target.with_extension(format!("json.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, &payload).is_ok() {
-        if std::fs::rename(&tmp, target).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            let _ = std::fs::write(target, &payload);
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = target.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
+    std::fs::write(&tmp, &payload).map_err(|e| format!("write {}: {e}", tmp.display()))?;
+    // Rename over the target so readers never see a truncated store. Windows can refuse the
+    // replace briefly while another process reads the file; retry, and never fall back to an
+    // in-place write that would truncate the store if it fails midway.
+    let mut last_err = None;
+    for _ in 0..8 {
+        match std::fs::rename(&tmp, target) {
+            Ok(()) => return Ok(Value::Null),
+            Err(e) => {
+                last_err = Some(e);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
         }
-    } else {
-        let _ = std::fs::write(target, &payload);
     }
-    Ok(Value::Null)
+    let _ = std::fs::remove_file(&tmp);
+    Err(format!(
+        "replace {}: {}",
+        target.display(),
+        last_err.map(|e| e.to_string()).unwrap_or_default()
+    ))
 }
 
 #[cfg(test)]
@@ -542,6 +559,20 @@ mod tests {
         assert_eq!(stats1["stats"]["allTime"]["total"], 810.0);
         assert_eq!(stats1["stats"]["ipTokens"]["total"], 350.0);
         assert_eq!(stats1["stats"]["ipCount"], 2.0);
+
+        // No known exit IP (direct mode): usage goes to the "unknown" bucket and must be visible.
+        tracker_record_usage(
+            id,
+            store.clone(),
+            None,
+            "s2".into(),
+            serde_json::json!({"input": 10, "output": 5, "cache": {"read": 0, "write": 0}}),
+            String::new(),
+        )
+        .unwrap();
+        let stats2 = tracker_get_stats(id, store.clone(), None, String::new()).unwrap();
+        assert_eq!(stats2["stats"]["ip"], "unknown");
+        assert_eq!(stats2["stats"]["ipTokens"]["total"], 15.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -95,6 +95,42 @@ function statusText(status: Status): string {
   ].join("\n")
 }
 
+function msLabel(value: unknown): string {
+  const n = Number(value)
+  if (!Number.isFinite(n) || n <= 0) return "n/a"
+  if (n < 1000) return `${Math.round(n)}ms`
+  if (n < 60_000) return `${(n / 1000).toFixed(1)}s`
+  return `${(n / 60_000).toFixed(1)}m`
+}
+
+function tokensText(t: Record<string, unknown>): string {
+  const allTime = asRecord(t.allTime) ?? {}
+  const lines = [
+    `tokens total=${String(allTime.total ?? 0)} input=${String(allTime.input ?? 0)} output=${String(allTime.output ?? 0)} reasoning=${String(allTime.reasoning ?? 0)}`,
+    `ip=${String(t.ip ?? "")} ipTotal=${String(asRecord(t.ipTokens)?.total ?? 0)} ipChanges=${String(t.ipCount ?? 0)}`,
+    `openLimitEvents=${String(t.openLimitEvents ?? 0)} latestRecovery=${msLabel(t.latestRecoveryMs)} avgRecovery=${msLabel(t.avgRecoveryMs)}`,
+  ]
+  const perExit = Array.isArray(t.perExit) ? t.perExit : []
+  if (perExit.length) {
+    const rows = perExit.slice(0, 8).map((raw) => {
+      const e = asRecord(raw) ?? {}
+      const rate = Number(e.successRate)
+      return `  ${String(e.ip ?? "?")} ok=${String(e.ok ?? 0)}/${String(e.total ?? 0)} rate=${Number.isFinite(rate) ? `${Math.round(rate * 100)}%` : "?"}`
+    })
+    lines.push("perExit:", ...rows)
+  }
+  const events = Array.isArray(t.limitEvents) ? t.limitEvents : []
+  if (events.length) {
+    const rows = events.slice(-5).reverse().map((raw) => {
+      const e = asRecord(raw) ?? {}
+      const state = e.recoveredAt ? `recovered in ${msLabel(e.recoveryMs)}${e.reason ? ` (${String(e.reason)})` : ""}` : "open"
+      return `  ${String(e.kind ?? "limit")} ${new Date(Number(e.at) || 0).toISOString()} ${state}`
+    })
+    lines.push("recentLimitEvents:", ...rows)
+  }
+  return lines.join("\n")
+}
+
 function isProbeSession(sessionID: string): boolean {
   return sessionID.startsWith("ses_probe")
 }
@@ -799,7 +835,7 @@ export default Plugin.define({
       editor.add({
         name: "infinite",
         description:
-          "Infinite: status | new-ip | check | stop | stop-forever | auto | warp | tor | proxy | socks | mullvad | windscribe | psiphon | lantern | urnetwork | direct | forget | force-unlock | lock-holder | diagnostics | agents",
+          "Infinite: status | new-ip | check | stop | stop-forever | auto | warp | tor | proxy | socks | mullvad | windscribe | psiphon | lantern | urnetwork | direct | forget | force-unlock | lock-holder | diagnostics | agents | tokens | dashboard | export",
         execute: async ({ sessionID, prompt, delivery }) => {
           try {
             const words = prompt.text.trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -900,6 +936,25 @@ export default Plugin.define({
                 const state = await sidecar.agentsMd()
                 text = `infinite: Auto JB ${state.enabled ? "on" : "off"}, active ${state.active}, ${state.content.length} characters, ${state.presets.length} presets`
               }
+              break
+            }
+            case "tokens":
+            case "token": {
+              const tokens = await sidecar.tokens()
+              text = `infinite: tokens\n${tokensText(tokens as unknown as Record<string, unknown>)}`
+              break
+            }
+            case "dashboard": {
+              const dash = await sidecar.dashboard()
+              text = [
+                `infinite: dashboard`,
+                tokensText(dash as unknown as Record<string, unknown>),
+              ].join("\n")
+              break
+            }
+            case "export": {
+              const data = await sidecar.exportData()
+              text = `infinite: export\n${JSON.stringify(data, null, 2)}`
               break
             }
             default:

@@ -102,6 +102,28 @@ export type AgentsState = {
   note?: string | null
 }
 
+export type LimitEvent = {
+  at: number
+  sessionID: string
+  kind: string
+  recoveredAt: number | null
+  recoveryMs: number | null
+  reason?: string
+}
+
+export type Dashboard = {
+  ok: boolean
+  allTime?: Record<string, number>
+  ip?: string
+  ipTokens?: Record<string, number>
+  ipCount?: number
+  limitEvents?: LimitEvent[]
+  openLimitEvents?: number
+  latestRecoveryMs?: number | null
+  avgRecoveryMs?: number | null
+  perExit?: { ip: string; ok: number; total: number; successRate: number }[]
+}
+
 const ENV_KEYS = [
   "HTTP_PROXY",
   "HTTPS_PROXY",
@@ -280,8 +302,27 @@ export class Sidecar {
     return this.post<{ ok: boolean; ip?: string; message?: string }>("/check-ip")
   }
 
-  tokens(): Promise<{ ok: boolean; allTime: Record<string, number>; ipTokens: Record<string, number>; ip: string; ipCount: number }> {
+  tokens(): Promise<{
+    ok: boolean
+    allTime: Record<string, number>
+    ipTokens: Record<string, number>
+    ip: string
+    ipCount: number
+    limitEvents?: LimitEvent[]
+    openLimitEvents?: number
+    latestRecoveryMs?: number | null
+    avgRecoveryMs?: number | null
+    perExit?: { ip: string; ok: number; total: number; successRate: number }[]
+  }> {
     return this.get("/tokens")
+  }
+
+  dashboard(): Promise<Dashboard> {
+    return this.get("/dashboard")
+  }
+
+  exportData(): Promise<Record<string, unknown>> {
+    return this.get("/export")
   }
 
   recordTokens(sessionID: string, tokens: Record<string, unknown>, ip?: string) {

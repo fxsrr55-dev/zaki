@@ -119,6 +119,13 @@ pub type OnStatusFn = Arc<dyn Fn(StatusEvent) + Send + Sync>;
 /// The recovery entry point the watch loop itself uses, kept so a caller that saw the limit event on
 /// its own feed can hand it over instead of rotating on its own.
 static LIMIT_TRIGGER: OnceLock<Arc<dyn Fn(String, String, bool) + Send + Sync>> = OnceLock::new();
+/// Notified with the rotation result when the watch loop recovers a waiting chat, so the control
+/// API can settle the open limit event and record the exit that answered.
+static LIMIT_RECOVERED: OnceLock<Arc<dyn Fn(&Value) + Send + Sync>> = OnceLock::new();
+
+pub fn set_limit_recovery_hook(hook: Arc<dyn Fn(&Value) + Send + Sync>) {
+    let _ = LIMIT_RECOVERED.set(hook);
+}
 
 /// Asks the watch loop to recover a chat that reached the free limit.
 ///
@@ -472,14 +479,16 @@ pub fn start_background_watch(
     let trigger_shared: Arc<dyn Fn(String, String, bool) + Send + Sync> = trigger_rotate.clone();
     let _ = LIMIT_TRIGGER.set(trigger_shared);
 
-    // 15s IP connection watchdog
+    // Adaptive IP + TTL watchdog: 5 s checks for 60 s after any rotation, 15 s otherwise.
     let trig_wd = Arc::clone(&trigger_rotate);
     let sc_wd = Arc::clone(&sidecar_url);
     let upd_wd = Arc::clone(&on_update);
     rt.spawn(async move {
         let mut fails = 0u32;
         loop {
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            let fast = now_ms() - wst_lock().swapped_at < 60_000.0;
+            let wait = if fast { 5 } else { 15 };
+            tokio::time::sleep(Duration::from_secs(wait)).await;
             if let Some((url, pass)) = sc_wd() {
                 let _ = set_sidecar(Some(url), pass);
             }
@@ -501,7 +510,8 @@ pub fn start_background_watch(
                 continue;
             }
             fails += 1;
-            if fails < 2 {
+            // During the post-rotation fast window a single failed probe rotates immediately.
+            if fails < if fast { 1 } else { 2 } {
                 continue;
             }
             fails = 0;
@@ -531,6 +541,7 @@ pub fn start_background_watch(
                         ip: r["ip"].as_str().map(ToOwned::to_owned),
                     });
                 }
+                wst_lock().swapped_at = now_ms();
             }
         }
     });
@@ -1158,6 +1169,9 @@ async fn trigger_rotate_async(
     }
     if let Some(g) = rec_guard {
         g.finish();
+    }
+    if let Some(hook) = LIMIT_RECOVERED.get() {
+        hook(&r);
     }
     if !r.is_null() {
         on_update(StatusEvent {

@@ -693,11 +693,6 @@ async fn change_ip_url() -> Option<Value> {
     None
 }
 
-pub(super) async fn rotate_proxy_cancellable(cancel_at: Option<u64>) -> Value {
-    let _ = cancel_at;
-    rotate_proxy().await
-}
-
 pub(super) async fn rotate_proxy() -> Value {
     if let Some(failed) = change_ip_url().await {
         return failed;

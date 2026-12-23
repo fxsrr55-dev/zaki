@@ -125,6 +125,9 @@ async fn main() {
     // connection watchdog. `request_limit_recovery` hands limit events to it instead of rotating
     // twice from the plugin. The sidecar is the engine here, so a "restart" is a no-op.
     let status_slot = state.status_slot();
+    infinite_core::watch::set_limit_recovery_hook(Arc::new(|result| {
+        engine_http::record_watch_rotation(result);
+    }));
     infinite_core::watch::start_background_watch(
         Arc::new(host_endpoint),
         Arc::new(|| {}),

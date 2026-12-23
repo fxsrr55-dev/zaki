@@ -71,6 +71,11 @@ fn geo_dir(exe: &str) -> Option<std::path::PathBuf> {
         .filter(|d| d.join("geoip").exists())
 }
 
+pub fn installed() -> bool {
+    let p = tor_exe();
+    !p.is_empty() && Path::new(&p).exists()
+}
+
 fn tor_exe() -> String {
     let bundled: &[&str] = if cfg!(target_os = "windows") {
         &[r"tor\Tor\tor.exe", r"tor\tor.exe"]
