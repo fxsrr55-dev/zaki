@@ -156,7 +156,6 @@ pub struct InfiniteState {
     pub mode: String,
     pub selected: String,
     pub auto_rotate: bool,
-    pub fast_rotate: bool,
     pub show_all_modes: bool,
     pub verbose_status: bool,
     pub win_dictation: bool,
@@ -248,7 +247,6 @@ impl Default for InfiniteState {
             mode: "NONE".into(),
             selected: "AUTO".into(),
             auto_rotate: true,
-            fast_rotate: false,
             show_all_modes: false,
             verbose_status: false,
             win_dictation: false,
@@ -432,7 +430,6 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 mode,
                 auto_route,
                 auto_rotate,
-                fast_rotate,
                 attempts,
                 country,
                 custom,
@@ -457,7 +454,6 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
                 st.selected = if auto_route { "AUTO".into() } else { mode.clone() };
                 st.mode = mode;
                 st.auto_rotate = auto_rotate;
-                st.fast_rotate = fast_rotate;
                 st.warp_engine = warp_engine;
                 st.warp_stable = warp_stable;
                 st.rotate_forever = rotate_forever;
@@ -590,7 +586,6 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
             }
             worker::WorkerMsg::OptionsSaved {
                 auto_rotate,
-                fast_rotate,
                 attempts,
                 country,
                 custom,
@@ -608,7 +603,6 @@ pub fn poll(host: &mut dyn InfiniteHost, now: f64, _tx: &mut Tx) -> bool {
             } => {
                 st.busy = false;
                 st.auto_rotate = auto_rotate;
-                st.fast_rotate = fast_rotate;
                 st.warp_engine = warp_engine;
                 st.warp_stable = warp_stable;
                 st.rotate_forever = rotate_forever;
@@ -783,7 +777,6 @@ fn options_snapshot(st: &InfiniteState) -> worker::SaveOptionsInput {
         .clamp(15, 50);
     worker::SaveOptionsInput {
         auto: st.auto_rotate,
-        fast: st.fast_rotate,
         attempts,
         country: st.country_input.text.clone(),
         custom: st.proxy_input.text.clone(),
@@ -806,7 +799,6 @@ fn saved_options() -> worker::SaveOptionsInput {
     let text = |key: &str| o[key].as_str().unwrap_or("").to_string();
     worker::SaveOptionsInput {
         auto: o["auto"].as_bool().unwrap_or(true),
-        fast: o["fast"].as_bool().unwrap_or(false),
         attempts: o["attempts"].as_i64().unwrap_or(20),
         country: text("country"),
         custom: text("custom"),
@@ -923,8 +915,8 @@ pub fn diagnostics_text(st: &InfiniteState) -> String {
     out.push_str("OpenCode Infinite diagnostics\n");
     out.push_str(&format!("mode: {} (selected: {})\n", st.mode, st.selected));
     out.push_str(&format!(
-        "auto-rotate: {}  fast: {}  warp engine: {}  used IPs: {}\n",
-        st.auto_rotate, st.fast_rotate, st.warp_engine, st.burned_count
+        "auto-rotate: {}  warp engine: {}  used IPs: {}\n",
+        st.auto_rotate, st.warp_engine, st.burned_count
     ));
     out.push_str("\nroutes:\n");
     for r in &st.routes {
@@ -985,20 +977,6 @@ pub fn toggle_auto_rotate(host: &mut dyn InfiniteHost) {
     st.auto_rotate = !st.auto_rotate;
     let mut snap = saved_options();
     snap.auto = st.auto_rotate;
-    worker::spawn_save_options(st.tx.clone(), waker, snap);
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn toggle_fast_rotate(host: &mut dyn InfiniteHost) {
-    let waker = host.waker();
-    let st = host.infinite_mut();
-    if st.busy {
-        return;
-    }
-    st.busy = true;
-    st.fast_rotate = !st.fast_rotate;
-    let mut snap = saved_options();
-    snap.fast = st.fast_rotate;
     worker::spawn_save_options(st.tx.clone(), waker, snap);
 }
 

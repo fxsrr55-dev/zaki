@@ -129,6 +129,24 @@ function historyLine(h) {
     return `${timeLabel(h.at)} \u00b7 ${h.mode || "?"} \u00b7 ${outcome}${ip}`;
 }
 
+function formatDuration(ms) {
+    const n = Number(ms);
+    if (ms === undefined || ms === null || ms === "" || !Number.isFinite(n) || n <= 0) return "n/a";
+    if (n < 1000) return `${Math.round(n)}ms`;
+    if (n < 60000) return `${(n / 1000).toFixed(1)}s`;
+    return `${(n / 60000).toFixed(1)}m`;
+}
+
+function limitEventLine(e) {
+    const when = timeLabel(e.at);
+    const kind = e.kind || "limit";
+    const session = e.sessionID ? ` \u00b7 ${e.sessionID}` : "";
+    if (e.recoveredAt) {
+        return `${when} \u00b7 ${kind} \u00b7 recovered in ${formatDuration(e.recoveryMs)}${e.reason ? ` (${e.reason})` : ""}${session}`;
+    }
+    return `${when} \u00b7 ${kind} \u00b7 open${session}`;
+}
+
 module.exports = {
     MODES,
     MODE_LABELS,
@@ -141,4 +159,6 @@ module.exports = {
     busyWord,
     timeLabel,
     historyLine,
+    formatDuration,
+    limitEventLine,
 };

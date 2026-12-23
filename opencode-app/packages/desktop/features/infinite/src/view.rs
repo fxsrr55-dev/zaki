@@ -160,10 +160,10 @@ fn percent_slider<H: InfiniteHost + 'static>(
 }
 
 const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
-const SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.02);
+pub(crate) const SMALL: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.02);
 const PILL_TEXT: TextStyle = TextStyle::new(11.5, 450.0).lh(16.0);
 
-fn chip<H: InfiniteHost + 'static>(
+pub(crate) fn chip<H: InfiniteHost + 'static>(
     p: &Pal,
     key: &str,
     label: &str,
@@ -677,7 +677,7 @@ pub fn dialog_layer<H: InfiniteHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Ve
     vec![scrim, modal]
 }
 
-fn card_box(p: &Pal, key: &str, title: &str, hint: &str, inner: El) -> El {
+pub(crate) fn card_box(p: &Pal, key: &str, title: &str, hint: &str, inner: El) -> El {
     col()
         .key(key.to_owned())
         .w_full()
@@ -696,7 +696,7 @@ fn card_box(p: &Pal, key: &str, title: &str, hint: &str, inner: El) -> El {
         .child(inner)
 }
 
-fn toggle_row<H: InfiniteHost + 'static>(
+pub(crate) fn toggle_row<H: InfiniteHost + 'static>(
     p: &Pal,
     key: &str,
     title: &str,
@@ -766,7 +766,7 @@ fn checkbox_row<H: InfiniteHost + 'static>(
         .child(text(label.to_owned()).font(BODY).color(p.text))
 }
 
-fn status_dot_note(p: &Pal, ok: bool, msg: &str) -> El {
+pub(crate) fn status_dot_note(p: &Pal, ok: bool, msg: &str) -> El {
     row()
         .gap(8.0)
         .center_y()
@@ -1084,18 +1084,18 @@ fn basic_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
         ))
         .child(card_box(
             p,
-            "inf-card-speed",
-            "Speed",
-            "Fast mode sends \"continue\" as soon as the IP changes, without checking it first: about 3 to 4 s instead of about 7 s. If the new IP is already limited, the chat hits the limit again and rotates again.",
+            "inf-card-warp-stable",
+            "Restrictive network",
+            "Reinforced WARP is here in Basic so you do not need Advanced mode for it. It applies the next time WARP connects or rotates.",
             toggle_row::<H>(
                 p,
-                "inf-t-fast",
-                "Fast mode",
-                "",
-                st.fast_rotate,
+                "inf-t-warp-stable-basic",
+                "Reinforced WARP for restrictive networks",
+                "Fixes WARP dropping on some Wi-Fi networks: more Cloudflare endpoints, safe MTU, and key recovery.",
+                st.warp_stable,
                 |s, tx| {
                     tx.instant();
-                    crate::toggle_fast_rotate(s);
+                    crate::toggle_warp_stable(s);
                 },
             ),
         ))
@@ -1124,7 +1124,7 @@ fn basic_settings_body<H: InfiniteHost + 'static>(s: &H, p: &Pal) -> El {
             p,
             "inf-card-reset",
             "Reset",
-            "Puts back the free proxy list, turns Auto-rotate on and Fast mode off, and removes your background and text color.",
+            "Puts back the free proxy list, turns Auto-rotate on, and removes your background and text color.",
             reset_row,
         ))
         .child(card_box(

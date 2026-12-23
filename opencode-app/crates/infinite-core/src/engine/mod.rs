@@ -15,6 +15,7 @@ pub(crate) use warp::kill_lingering;
 
 pub use lantern::installed as lantern_installed;
 pub use psiphon::installed as psiphon_installed;
+pub use tor_proxy::installed as tor_installed;
 
 use crate::js_shim as js;
 use net::{
@@ -64,7 +65,12 @@ const RENDERER_QUIET_MS: f64 = 5_000.0;
 /// How long a finished probe stays blocked. Its own free-limit event can reach the watcher after
 /// the probe deleted the session, and queueing it for a resume is what woke a dead session.
 const PROBE_DONE_MS: f64 = 5.0 * 60_000.0;
-const AUTO_RESUME_TEXT: &str = "The free usage limit was hit. The IP has been changed and the limit is gone. Continue the previous request from where it stopped, without repeating completed work.";
+/// Just "continue": the transcript carries the request, and `find_trailing_barren_resume_id`
+/// treats a plain "continue" as a resume marker so barren ones can be reverted.
+const AUTO_RESUME_TEXT: &str = "continue";
+/// Lead-in of the host's goal-loop resume synthetic. Distinct from the goal activation notice
+/// ("A goal is now active for this session."), which is a real turn boundary and must not be reverted.
+const GOAL_RESUME_PREFIX: &str = "continue working toward the active goal.";
 const MODES: [&str; 9] = [
     "WARP",
     "TOR",
@@ -92,7 +98,6 @@ pub(self) struct Saved {
     custom: Option<String>,
     auto: bool,
     country: String,
-    fast: bool,
     attempts: i64,
     rotate_url: String,
     vpn_locations: String,
@@ -288,7 +293,6 @@ pub(self) fn load_saved() -> Saved {
                 .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()))
                 .map(|c| c.to_ascii_uppercase())
                 .unwrap_or_default(),
-            fast: raw["fast"].as_bool() == Some(true),
             attempts: attempts_of(raw.get("attempts")),
             rotate_url: raw["rotateUrl"].as_str().unwrap_or("").to_string(),
             vpn_locations: raw["vpnLocations"].as_str().unwrap_or("").to_string(),
@@ -355,7 +359,6 @@ pub(self) fn save_saved(s: &Saved) {
         "custom": s.custom,
         "auto": s.auto,
         "country": s.country,
-        "fast": s.fast,
         "attempts": s.attempts,
         "rotateUrl": s.rotate_url,
         "vpnLocations": s.vpn_locations,
@@ -381,6 +384,17 @@ pub(self) fn save_saved(s: &Saved) {
         let _ = std::fs::write(&path, &text);
     }
     *SAVED_STAMP.lock().unwrap_or_else(|p| p.into_inner()) = settings_stamp();
+}
+
+/// Serializes the read-modify-write cycles against the shared settings file so two concurrent
+/// requests (or the watch loop and a UI action) cannot drop each other's fields.
+static SAVE_LOCK: Mutex<()> = Mutex::new(());
+
+fn update_saved(f: impl FnOnce(&mut Saved)) {
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut s = load_saved();
+    f(&mut s);
+    save_saved(&s);
 }
 
 static SAVED_STAMP: Mutex<Option<(std::time::SystemTime, u64)>> = Mutex::new(None);
@@ -436,17 +450,17 @@ pub(self) fn burn_ip(ip: Option<&str>) {
     let Some(ip) = ip.filter(|s| !s.is_empty()) else {
         return;
     };
-    let mut s = load_saved();
-    if s.burned_at == 0.0 {
-        s.burned_at = now_ms();
-    }
-    s.burned.retain(|e| e != ip);
-    s.burned.push(ip.to_string());
-    if s.burned.len() > BURNED_MAX {
-        let drop_n = s.burned.len() - BURNED_MAX;
-        s.burned.drain(..drop_n);
-    }
-    save_saved(&s);
+    update_saved(|s| {
+        if s.burned_at == 0.0 {
+            s.burned_at = now_ms();
+        }
+        s.burned.retain(|e| e != ip);
+        s.burned.push(ip.to_string());
+        if s.burned.len() > BURNED_MAX {
+            let drop_n = s.burned.len() - BURNED_MAX;
+            s.burned.drain(..drop_n);
+        }
+    });
 }
 
 fn from_colons(text: &str) -> String {
@@ -562,6 +576,51 @@ pub fn upstream_url() -> Option<String> {
     }
 }
 
+static EGRESS_EPOCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn egress_epoch_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("OPENCODE_EGRESS_EPOCH_FILE").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    if cfg!(test) {
+        return None;
+    }
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA")
+        .or_else(|| std::env::var_os("APPDATA"))
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)?;
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("state"))
+        })?;
+    Some(base.join("opencode-infinite").join("egress-epoch"))
+}
+
+pub(self) fn write_egress_epoch(path: &Path) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let seq = EGRESS_EPOCH_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let _ = std::fs::write(path, format!("{seq}-{ms}"));
+}
+
+pub(crate) fn bump_egress_epoch() {
+    let Some(path) = egress_epoch_path() else {
+        return;
+    };
+    write_egress_epoch(&path);
+}
+
 pub(self) fn remember_result(res: Value) -> Value {
     let mode = load_saved().mode;
     if res["ok"].as_bool() == Some(true)
@@ -575,6 +634,7 @@ pub(self) fn remember_result(res: Value) -> Value {
         // working IP" with a fine connection — an empty list after a reinstall "fixed" it.
         if prev.as_deref() != Some(ip) {
             drop_gate_tunnels();
+            bump_egress_epoch();
         }
         if let Ok(mut g) = st().lock() {
             g.known.insert(mode, ip.to_string());
@@ -590,7 +650,6 @@ pub fn get_options() -> Result<Value, String> {
         "auto": s.auto,
         "country": s.country,
         "custom": s.custom.unwrap_or_default(),
-        "fast": s.fast,
         "attempts": s.attempts,
         "rotateUrl": s.rotate_url,
         "vpnLocations": s.vpn_locations,
@@ -616,10 +675,10 @@ pub fn burned_expired(burned_at: f64, now: Option<Value>) -> Result<Value, Strin
 
 /// Port of `clearBurned` (`infinite.ts:245`).
 pub async fn clear_burned() -> Result<Value, String> {
-    let mut s = load_saved();
-    s.burned.clear();
-    s.burned_at = 0.0;
-    save_saved(&s);
+    update_saved(|s| {
+        s.burned.clear();
+        s.burned_at = 0.0;
+    });
     Ok(
         serde_json::json!({ "ok": true, "message": "Used IPs forgotten; they can be handed out again." }),
     )
@@ -664,21 +723,101 @@ pub fn parse_socks(token: String) -> Result<Value, String> {
     Ok(Value::Object(obj))
 }
 
-/// Port of `fetchList` (`infinite.ts:310`).
+fn ip_is_public(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => ipv4_is_public(v4),
+        std::net::IpAddr::V6(v6) => ipv6_is_public(v6),
+    }
+}
+
+fn ipv4_is_public(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    !(o[0] == 0
+        || o[0] == 10
+        || o[0] == 127
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
+        || (o[0] == 169 && o[1] == 254)
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+        || (o[0] == 192 && o[1] == 0 && o[2] == 2)
+        || (o[0] == 192 && o[1] == 168)
+        || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+        || o[0] >= 224
+        || ip.is_broadcast()
+        || ip.is_documentation())
+}
+
+fn ipv6_is_public(ip: std::net::Ipv6Addr) -> bool {
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return ipv4_is_public(v4);
+    }
+    let seg = ip.segments();
+    if seg[0] == 0x0064 && seg[1] == 0xff9b {
+        let v4 = std::net::Ipv4Addr::new(
+            (seg[6] >> 8) as u8,
+            seg[6] as u8,
+            (seg[7] >> 8) as u8,
+            seg[7] as u8,
+        );
+        return ipv4_is_public(v4);
+    }
+    !(ip.is_unspecified()
+        || ip.is_loopback()
+        || (seg[0] & 0xfe00) == 0xfc00
+        || (seg[0] & 0xffc0) == 0xfe80
+        || (seg[0] & 0xff00) == 0xff00
+        || (seg[0] == 0x2001 && seg[1] == 0x0db8))
+}
+
+/// Port of `fetchList` (`infinite.ts:310`). Only public http(s) targets are allowed: the control
+/// API is loopback-only, so an unguarded fetch would let any local caller read internal services
+/// or cloud metadata through the sidecar. DNS is resolved once and pinned to the checked address
+/// so a rebinding answer cannot bypass the check between validation and connect.
 pub async fn fetch_list(url_str: String) -> Result<Value, String> {
     let t = url_str.trim();
-    if (!t.to_ascii_lowercase().starts_with("http://")
-        && !t.to_ascii_lowercase().starts_with("https://"))
-        || url::Url::parse(t).is_err()
-    {
+    let parsed = match url::Url::parse(t) {
+        Ok(u) if matches!(u.scheme(), "http" | "https") => u,
+        _ => return Ok(serde_json::json!({ "ok": false, "text": "" })),
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
         return Ok(serde_json::json!({ "ok": false, "text": "" }));
     }
-    let client = reqwest::Client::builder()
+    let Some(host) = parsed.host_str().map(ToOwned::to_owned) else {
+        return Ok(serde_json::json!({ "ok": false, "text": "" }));
+    };
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if parsed.scheme() == "https" { 443 } else { 80 });
+    let literal_ip = host.parse::<std::net::IpAddr>().ok();
+    let pinned: Vec<std::net::SocketAddr> = if let Some(ip) = literal_ip {
+        vec![std::net::SocketAddr::new(ip, port)]
+    } else {
+        match tokio::net::lookup_host((host.as_str(), port)).await {
+            Ok(addrs) => addrs.collect(),
+            Err(_) => return Ok(serde_json::json!({ "ok": false, "text": "" })),
+        }
+    };
+    if pinned.is_empty() || !pinned.iter().all(|a| ip_is_public(a.ip())) {
+        return Ok(serde_json::json!({ "ok": false, "text": "" }));
+    }
+    let mut builder = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| e.to_string())?;
-    let text = match client.get(t).send().await {
-        Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+        .redirect(reqwest::redirect::Policy::none());
+    if literal_ip.is_none() {
+        for addr in &pinned {
+            builder = builder.resolve(&host, *addr);
+        }
+    }
+    let client = builder.build().map_err(|e| e.to_string())?;
+    let text = match client.get(parsed).send().await {
+        Ok(r) if r.status().is_success() => {
+            if r.content_length().is_some_and(|n| n > 2_000_000) {
+                return Ok(serde_json::json!({ "ok": false, "text": "" }));
+            }
+            r.text().await.unwrap_or_default()
+        }
         _ => String::new(),
     };
     if !text.is_empty() && text.len() <= 2_000_000 {
@@ -690,20 +829,15 @@ pub async fn fetch_list(url_str: String) -> Result<Value, String> {
 
 /// Port of `setOptions` (`infinite.ts:320`).
 pub async fn set_options(next: Value) -> Result<Value, String> {
-    let mut s = load_saved();
-    s.auto = next["auto"].as_bool().unwrap_or(true);
-    s.fast = next["fast"].as_bool() == Some(true);
-    s.attempts = attempts_of(next.get("attempts"));
     let custom = normalize_proxies(next["custom"].as_str().unwrap_or("")).join("\n");
-    s.custom = (!custom.is_empty()).then_some(custom);
     let c = next["country"].as_str().unwrap_or("");
-    s.country = if c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()) {
+    let country = if c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()) {
         c.to_ascii_uppercase()
     } else {
         String::new()
     };
     let ru = next["rotateUrl"].as_str().unwrap_or("").trim();
-    s.rotate_url = if (ru.to_ascii_lowercase().starts_with("http://")
+    let rotate_url = if (ru.to_ascii_lowercase().starts_with("http://")
         || ru.to_ascii_lowercase().starts_with("https://"))
         && url::Url::parse(ru).is_ok()
     {
@@ -711,7 +845,7 @@ pub async fn set_options(next: Value) -> Result<Value, String> {
     } else {
         String::new()
     };
-    s.vpn_locations = next["vpnLocations"]
+    let vpn_locations = next["vpnLocations"]
         .as_str()
         .unwrap_or("")
         .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';'))
@@ -719,7 +853,7 @@ pub async fn set_options(next: Value) -> Result<Value, String> {
         .collect::<Vec<_>>()
         .join(", ");
     let mut seen_socks = HashSet::new();
-    s.socks = next["socks"]
+    let socks = next["socks"]
         .as_str()
         .unwrap_or("")
         .split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';'))
@@ -733,31 +867,45 @@ pub async fn set_options(next: Value) -> Result<Value, String> {
         .take(500)
         .collect::<Vec<_>>()
         .join("\n");
-    s.warp_engine = match next["warpEngine"].as_str() {
+    let warp_engine = match next["warpEngine"].as_str() {
         Some("client") => "client".into(),
         Some("builtin") => "builtin".into(),
         _ => "auto".into(),
     };
-    if let Some(b) = next["warpStable"].as_bool() {
-        s.warp_stable = b;
-    }
-    if let Some(b) = next["failClosed"].as_bool() {
-        s.fail_closed = b;
-    }
-    if let Some(b) = next["chainProxiesViaWarp"].as_bool() {
-        s.chain_proxies_via_warp = b;
-    }
-    if let Some(b) = next["rotateForever"].as_bool() {
-        let turning_off = s.rotate_forever && !b;
-        s.rotate_forever = b;
-        if turning_off {
-            cancel_rotation();
+    let mut turning_off = false;
+    let mut turning_auto_off = false;
+    update_saved(|s| {
+        let next_auto = next["auto"].as_bool().unwrap_or(true);
+        turning_auto_off = s.auto && !next_auto;
+        s.auto = next_auto;
+        s.attempts = attempts_of(next.get("attempts"));
+        s.custom = (!custom.is_empty()).then_some(custom);
+        s.country = country;
+        s.rotate_url = rotate_url;
+        s.vpn_locations = vpn_locations;
+        s.socks = socks;
+        s.warp_engine = warp_engine;
+        if let Some(b) = next["warpStable"].as_bool() {
+            s.warp_stable = b;
         }
+        if let Some(b) = next["failClosed"].as_bool() {
+            s.fail_closed = b;
+        }
+        if let Some(b) = next["chainProxiesViaWarp"].as_bool() {
+            s.chain_proxies_via_warp = b;
+        }
+        if let Some(b) = next["rotateForever"].as_bool() {
+            turning_off = s.rotate_forever && !b;
+            s.rotate_forever = b;
+        }
+        if let Some(b) = next["autoResumeGoal"].as_bool() {
+            s.auto_resume_goal = b;
+        }
+    });
+    if turning_off || turning_auto_off {
+        cancel_rotation();
+        clear_status();
     }
-    if let Some(b) = next["autoResumeGoal"].as_bool() {
-        s.auto_resume_goal = b;
-    }
-    save_saved(&s);
     Ok(js::undefined())
 }
 
@@ -768,9 +916,7 @@ pub fn get_mode() -> Result<Value, String> {
 
 /// Port of `setMode` (`infinite.ts:338`).
 pub async fn set_mode(next: String) -> Result<Value, String> {
-    let mut s = load_saved();
-    s.mode = next;
-    save_saved(&s);
+    update_saved(|s| s.mode = next);
     Ok(js::undefined())
 }
 
@@ -978,9 +1124,7 @@ pub async fn prepare_mode() -> Result<Value, String> {
         return Ok(js::undefined());
     }
     if mode == "PROXY" {
-        let mut s = load_saved();
-        s.proxy = None;
-        save_saved(&s);
+        update_saved(|s| s.proxy = None);
         let _ = auto_status(
             "the saved proxy is not answering, picking another one…".into(),
             None,
@@ -1012,7 +1156,7 @@ pub async fn rotate(m: String) -> Result<Value, String> {
 }
 
 pub(crate) async fn rotate_cancellable(m: String, cancel_at: Option<u64>) -> Result<Value, String> {
-    match m.as_str() {
+    let res = match m.as_str() {
         "WARP" => Ok(warp::rotate_warp_cancellable(cancel_at).await),
         "TOR" => Ok(rotate_tor().await),
         "PROXY" => Ok(rotate_proxy().await),
@@ -1022,7 +1166,13 @@ pub(crate) async fn rotate_cancellable(m: String, cancel_at: Option<u64>) -> Res
         "LANTERN" => Ok(rotate_lantern().await),
         "URNETWORK" => Ok(rotate_urnetwork().await),
         _ => Ok(serde_json::json!({ "ok": true, "message": "No proxy (NONE)." })),
+    };
+    if let Ok(val) = &res
+        && val["ok"].as_bool() == Some(true)
+    {
+        bump_egress_epoch();
     }
+    res
 }
 
 /// Port of `applyMode` (`infinite.ts:1146`).
@@ -1264,6 +1414,16 @@ pub fn is_recovering() -> bool {
     RECOVERING_ROTATIONS.load(Ordering::SeqCst) > 0
 }
 
+/// Clears the stored rotation status so a stale wait message cannot survive a cancel or mode
+/// switch. Leaves the recent-status history alone.
+pub fn clear_status() {
+    emit_status_event(StatusEvent {
+        rotating: false,
+        recovering: Some(false),
+        ..Default::default()
+    });
+}
+
 pub(crate) fn emit_status_event(mut ev: StatusEvent) {
     if !ev.message.is_empty() {
         let _ = auto_status(ev.message.clone(), None, None);
@@ -1369,10 +1529,10 @@ fn cut_after(ticket: u64) -> bool {
 }
 
 fn save_none() {
-    let mut s = load_saved();
-    s.mode = "NONE".into();
-    s.auto_route = false;
-    save_saved(&s);
+    update_saved(|s| {
+        s.mode = "NONE".into();
+        s.auto_route = false;
+    });
 }
 
 /// Everything a switch to NONE puts down: the mode being left, every tunnel, the bridges and the gate.
@@ -1398,10 +1558,12 @@ async fn honour_cut(ticket: u64, mode: &str) -> bool {
 /// the action itself (`honour_cut`) before it lets go of the lock.
 pub async fn cut_to_none() -> Result<Value, String> {
     let started = Instant::now();
+    cancel_rotation();
     take_cut_ticket();
     let left = load_saved().mode;
     save_none();
     none_teardown(&left).await;
+    clear_status();
     Ok(serde_json::json!({
         "ok": true,
         "message": "No proxy (NONE).",
@@ -1459,6 +1621,11 @@ pub async fn switch_mode(next: String) -> Result<Value, String> {
     }
 
     let previous = load_saved().mode;
+    // A watch wait or rotation loop belongs to the route being left (or to a route that NONE
+    // removes entirely). Cancel it before the switch so its frozen countdown cannot outlive it.
+    if mode == "NONE" || mode != previous {
+        cancel_rotation();
+    }
     // For NONE, "live" is the opposite question: is there anything left to put down?
     let settled = if mode == "NONE" {
         !tunnels_listening().await
@@ -1491,6 +1658,7 @@ pub async fn switch_mode(next: String) -> Result<Value, String> {
     // A pick by hand is a status line too: the Connection panel and Copy diagnostics showed the last
     // Auto line ("WARP active") long after the person had moved to another route.
     note_result(&mode, &value);
+    clear_status();
     value["mode"] = Value::String(mode);
     value["ms"] = serde_json::json!(started.elapsed().as_millis() as u64);
     Ok(value)
@@ -1699,12 +1867,11 @@ pub fn force_unlock(now: Option<f64>) -> Result<Value, String> {
 /// and turns the `rotateForever` option off.
 pub fn stop_rotate_forever() -> Result<Value, String> {
     cancel_rotation();
-    let mut s = load_saved();
-    s.rotate_forever = false;
-    save_saved(&s);
+    update_saved(|s| s.rotate_forever = false);
     pending_take_all();
     let holder = force_unlock(None).unwrap_or_else(|_| Value::String(String::new()));
     let _ = auto_status("auto-rotate stopped and option turned off.".into(), Some(true), None);
+    clear_status();
     let msg = holder
         .as_str()
         .filter(|h| !h.is_empty())
@@ -1810,6 +1977,13 @@ fn route_is_spent(fails: i64, limit_streak: i64, auto_route: bool) -> bool {
 /// is back" true instead of hopeful: an address that answers "limit" is spent, so the next one is
 /// tried, up to `max_tries` addresses. With nothing connected it connects WARP first.
 pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String> {
+    rotate_until_answer_from(max_tries, 0).await
+}
+
+/// The same hunt, with `base` carrying the addresses an earlier call in this recovery already
+/// spent. The watch loop retries a spent route every few minutes; without the base the counter
+/// restarts at 1 on every retry, so a rotation that keeps failing reads "1/?" forever.
+pub(crate) async fn rotate_until_answer_from(max_tries: i64, base: i64) -> Result<Value, String> {
     let _rotating = RotationGuard::enter();
     let start = switch_ticket();
     let cancel_at = rotate_cancel_token();
@@ -1830,13 +2004,18 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     }
     touch_lock();
     let budget = max_tries.max(1);
+    // Absolute end of the budget: `base` addresses were already spent by an earlier retry.
+    let last_try = base + budget;
     let init_forever = load_saved().rotate_forever;
     let init_mode = if direct { "Auto" } else { probe::mode_label(&before) };
     emit_rotate_progress(
-        1,
+        base + 1,
         budget,
         init_forever,
-        format!("Changing {init_mode} IP — {}…", attempt_label(1, budget, init_forever)),
+        format!(
+            "Changing {init_mode} IP — {}…",
+            attempt_label(base + 1, budget, init_forever)
+        ),
         None,
     );
     let mut net = if direct {
@@ -1888,7 +2067,7 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     if state == "stopped" || rotation_cancelled(cancel_at) {
         return Ok(stopped_value(load_saved().mode));
     }
-    let mut tries = 1;
+    let mut tries = base + 1;
     // Rotations or probes that failed in a row. Under Auto, two of them hand over to the next route
     // instead of spending every attempt on a route that is down.
     let mut fails = i64::from(state == "failed");
@@ -1897,14 +2076,14 @@ pub(crate) async fn rotate_until_answer(max_tries: i64) -> Result<Value, String>
     let mut limit_streak = i64::from(state == "limit");
     // Every attempt the person set is used: a rotation that fails or an address that cannot be
     // tested is one spent attempt, not the end of the search.
-    while state != "ok" && (load_saved().rotate_forever || tries < budget) {
+    while state != "ok" && (load_saved().rotate_forever || tries < last_try) {
         if rotation_cancelled(cancel_at) {
             return Ok(stopped_value(load_saved().mode));
         }
         touch_lock();
         let forever = load_saved().rotate_forever;
         let next_try = tries + 1;
-        if forever && tries >= budget {
+        if forever && tries >= last_try {
             let reason = if state == "limit" { "IP limited" } else { "IP failed" };
             emit_rotate_progress(
                 tries,
@@ -2070,9 +2249,7 @@ pub const AUTO_ORDER: [&str; 3] = ["WARP", "PSIPHON", "LANTERN"];
 
 /// Remembers whether the person picked Auto. Every explicit mode pick turns it off.
 pub fn set_auto_route(on: bool) -> Result<Value, String> {
-    let mut s = load_saved();
-    s.auto_route = on;
-    save_saved(&s);
+    update_saved(|s| s.auto_route = on);
     Ok(js::undefined())
 }
 
@@ -2164,7 +2341,23 @@ pub(super) async fn auto_next(command: &[String]) -> Option<Value> {
 /// the button reports a working address or says plainly that the route has none left.
 pub async fn new_ip() -> Result<Value, String> {
     // A press honours the attempts set in Settings, like the background path.
-    let mut out = rotate_until_answer(load_saved().attempts).await?;
+    let mut out = match rotate_until_answer(load_saved().attempts).await {
+        Ok(v) => v,
+        Err(e) => {
+            let mode = load_saved().mode;
+            let msg = format!("{}: {e}", probe::mode_label(&mode));
+            emit_status_event(StatusEvent {
+                rotating: false,
+                recovering: Some(false),
+                attempt: None,
+                budget: None,
+                forever: false,
+                message: msg,
+                ip: None,
+            });
+            return Err(e);
+        }
+    };
     if out["ok"].as_bool() == Some(true)
         && let Ok(checked) = check_ip().await
         && checked["ok"].as_bool() == Some(true)
@@ -2173,7 +2366,16 @@ pub async fn new_ip() -> Result<Value, String> {
         out["ip"] = Value::String(ip.to_string());
     }
     let mode = out["mode"].as_str().map(ToOwned::to_owned).unwrap_or_else(|| load_saved().mode);
-    note_result(&mode, &out);
+    let msg = note_text(&mode, &out);
+    emit_status_event(StatusEvent {
+        rotating: false,
+        recovering: Some(false),
+        attempt: out["tries"].as_u64(),
+        budget: None,
+        forever: false,
+        message: msg,
+        ip: out["ip"].as_str().map(ToOwned::to_owned),
+    });
     Ok(out)
 }
 
@@ -2375,9 +2577,25 @@ fn assistant_has_output(raw: &Value, m: &Value) -> bool {
     tok_out > 0.0 || has_content || has_text
 }
 
+/// A synthetic is an auto resume when we posted it (`metadata.autoResume`) or when the host's goal
+/// loop posted its own resume prompt. Both are markers a revert may rewind to.
+fn is_auto_resume_marker(m: &Value, raw_text: &str) -> bool {
+    if m["metadata"]["autoResume"].as_bool() == Some(true) {
+        return true;
+    }
+    let lowered = raw_text.trim().to_ascii_lowercase();
+    lowered == AUTO_RESUME_TEXT || lowered.starts_with(GOAL_RESUME_PREFIX)
+}
+
 /// Port of `findTrailingBarrenResumeId` (`infinite.ts:1627`).
+///
+/// A plain user `continue` is the resume marker the plugin posts, and a synthetic `continue` is the
+/// one `resume_session` posts; both count only while everything after them failed without output.
+/// Returns the oldest (first) barren resume in the trailing failed run, or `None` when the newest
+/// turn produced output or the tail was not initiated by a resume marker (e.g. a user `hello`).
 pub fn find_trailing_barren_resume_id(msgs: Vec<Value>) -> Result<Option<String>, String> {
     let mut earliest: Option<String> = None;
+    let mut saw_failure = false;
     for raw in msgs.iter().rev() {
         let m = raw.get("info").filter(|v| !v.is_null()).unwrap_or(raw);
         let m_type = m["type"]
@@ -2392,13 +2610,19 @@ pub fn find_trailing_barren_resume_id(msgs: Vec<Value>) -> Result<Option<String>
                     || m["agents"].as_array().is_some_and(|a| !a.is_empty())
                     || m["skills"].as_array().is_some_and(|a| !a.is_empty());
                 if m_text == "continue" && !has_extras {
+                    // No failed turn after it means a pending or productive continue: not barren.
+                    if !saw_failure {
+                        break;
+                    }
+                    if let Some(id) = m["id"].as_str().filter(|s| !s.is_empty()) {
+                        earliest = Some(id.to_string());
+                    }
                     continue;
                 }
                 break;
             }
             "synthetic" => {
-                let is_auto = m["metadata"]["autoResume"].as_bool() == Some(true)
-                    || raw_text == AUTO_RESUME_TEXT;
+                let is_auto = is_auto_resume_marker(m, raw_text);
                 if is_auto && let Some(id) = m["id"].as_str().filter(|s| !s.is_empty()) {
                     earliest = Some(id.to_string());
                     continue;
@@ -2413,6 +2637,7 @@ pub fn find_trailing_barren_resume_id(msgs: Vec<Value>) -> Result<Option<String>
                     || !m["retry"].is_null() && m["retry"].as_bool() != Some(false)
                     || m["finish"].as_str() == Some("error");
                 if failed {
+                    saw_failure = true;
                     continue;
                 }
                 break;
@@ -2421,10 +2646,12 @@ pub fn find_trailing_barren_resume_id(msgs: Vec<Value>) -> Result<Option<String>
                 if m["outcome"].as_str() == Some("failed")
                     || (!m["error"].is_null() && m["error"].as_bool() != Some(false))
                 {
+                    saw_failure = true;
                     continue;
                 }
                 break;
             }
+            "system" => continue,
             _ => break,
         }
     }
@@ -2492,6 +2719,26 @@ pub fn known_ip() -> Result<Value, String> {
         .ok()
         .and_then(|g| g.known.get(&mode).cloned());
     Ok(ip.map(Value::String).unwrap_or_else(js::undefined))
+}
+
+/// Returns true while Cloudflare WARP registration HTTP 429 cooldown is active.
+pub fn warp_registration_blocked() -> bool {
+    warp::registration_blocked()
+}
+
+/// Remaining milliseconds of Cloudflare WARP registration HTTP 429 cooldown.
+pub fn warp_registration_blocked_remaining_ms() -> u64 {
+    warp::registration_blocked_remaining_ms()
+}
+
+/// Returns true when the Cloudflare WARP desktop CLI (`warp-cli`) is installed.
+pub fn warp_client_installed() -> bool {
+    warp::client_installed()
+}
+
+/// Restores the Cloudflare WARP desktop app to the mode it had before this engine switched it.
+pub async fn restore_warp_client_mode() {
+    warp::restore_client_mode().await;
 }
 
 /// Reverts trailing barren resume/"continue" attempts before sending another resume.
@@ -2655,6 +2902,209 @@ mod tests {
         unlock_epoch(taken).unwrap();
     }
 
+    fn api_user(id: &str, text: &str) -> serde_json::Value {
+        serde_json::json!({ "id": id, "type": "user", "text": text })
+    }
+
+    fn api_reply(id: &str, parts: &[(&str, &str)]) -> serde_json::Value {
+        let content: Vec<_> = parts
+            .iter()
+            .map(|(kind, text)| serde_json::json!({ "type": kind, "text": text }))
+            .collect();
+        serde_json::json!({
+            "id": id, "type": "assistant", "content": content, "finish": "stop"
+        })
+    }
+
+    fn api_failed_reply(id: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "type": "assistant", "content": [], "finish": "error",
+            "error": { "type": "provider.free-limit" }
+        })
+    }
+
+    fn api_idle(id: &str, outcome: &str) -> serde_json::Value {
+        let mut m = serde_json::json!({ "id": id, "type": "idle", "outcome": outcome });
+        if outcome == "failed" {
+            m["error"] = serde_json::json!({ "type": "provider.free-limit" });
+        }
+        m
+    }
+
+    fn api_failed_turn(continue_id: &str, reply_id: &str, idle_id: &str) -> Vec<serde_json::Value> {
+        vec![
+            api_user(continue_id, "continue"),
+            api_failed_reply(reply_id),
+            api_idle(idle_id, "failed"),
+        ]
+    }
+
+    #[test]
+    fn barren_continues_revert_to_the_first_one() {
+        // Shape of the "Test session" (ses_d6c478269ffdH3mQpLNWbJQM7Y): productive hello, then a
+        // streak of `continue` turns that only ever returned provider.free-limit and no content.
+        let mut msgs = vec![
+            api_user("msg_293b87d960015TY2L8Dma2CWTw", "hello"),
+            api_reply(
+                "msg_293b87ddb001i9RCTDnCwuZbWa",
+                &[("reasoning", "thinking"), ("text", "olliE: done")],
+            ),
+            api_idle("msg_293b887400010xXnEO0SFrtW4n", "succeeded"),
+        ];
+        msgs.extend(api_failed_turn(
+            "msg_293b9cbcc001zHz5UMSu3jAMZc",
+            "msg_293b9cbe00010xOrCKI6Lj2E6V",
+            "msg_293b9d8b9001RlJBrpziBEHefE",
+        ));
+        msgs.extend(api_failed_turn(
+            "msg_293b9ccb3001rhE2CUZORhKDnI",
+            "msg_293b9d8ce001tCTiQkeZ6kqnRI",
+            "msg_293b9db02001qJnoM0IK78XLVg",
+        ));
+        msgs.extend(api_failed_turn(
+            "msg_293b9e7cb0010w5UOi19Vzl6rl",
+            "msg_293b9e7e1001X907quNnOLciJb",
+            "msg_293b9eb5e0010sainJux2ecmiH",
+        ));
+        assert_eq!(
+            find_trailing_barren_resume_id(msgs).unwrap().as_deref(),
+            Some("msg_293b9cbcc001zHz5UMSu3jAMZc")
+        );
+    }
+
+    #[test]
+    fn a_continue_that_returned_content_is_not_barren() {
+        let productive_continue = vec![
+            api_user("msg_continue_ok", "continue"),
+            api_reply("msg_continue_ok_reply", &[("text", "olliE: answer")]),
+            api_idle("msg_continue_ok_idle", "succeeded"),
+        ];
+        assert_eq!(
+            find_trailing_barren_resume_id(productive_continue.clone()).unwrap(),
+            None
+        );
+
+        // A later barren continue is reverted, but the run stops at the productive one.
+        let mut mixed = productive_continue.clone();
+        mixed.extend(api_failed_turn(
+            "msg_continue_empty",
+            "msg_empty_reply",
+            "msg_empty_idle",
+        ));
+        assert_eq!(
+            find_trailing_barren_resume_id(mixed).unwrap().as_deref(),
+            Some("msg_continue_empty")
+        );
+
+        // A productive continue at the tail leaves nothing to revert.
+        let mut tail_productive = api_failed_turn(
+            "msg_older_empty",
+            "msg_older_reply",
+            "msg_older_idle",
+        );
+        tail_productive.extend(productive_continue);
+        assert_eq!(find_trailing_barren_resume_id(tail_productive).unwrap(), None);
+    }
+
+    #[test]
+    fn failed_turns_started_by_hello_are_not_continue_retries() {
+        let mut msgs = api_failed_turn(
+            "msg_293b9cbcc001zHz5UMSu3jAMZc",
+            "msg_293b9cbe00010xOrCKI6Lj2E6V",
+            "msg_293b9d8b9001RlJBrpziBEHefE",
+        );
+        // The real session ends with manual `hello` turns that failed the same way.
+        msgs.extend(vec![
+            api_user("msg_293b9fe2e0017dEJtVGVPoq31B", "hello"),
+            api_failed_reply("msg_293b9fe470019b6lH0PqCz7Ava"),
+            api_idle("msg_293ba01aa001sfR4zZUWBFF2A5", "failed"),
+        ]);
+        assert_eq!(find_trailing_barren_resume_id(msgs).unwrap(), None);
+    }
+
+    #[test]
+    fn a_pending_or_attached_continue_is_not_barren() {
+        let mut pending = api_failed_turn("msg_old_empty", "msg_old_reply", "msg_old_idle");
+        pending.push(api_user("msg_pending", "continue"));
+        assert_eq!(find_trailing_barren_resume_id(pending).unwrap(), None);
+
+        let attached = vec![
+            serde_json::json!({
+                "id": "msg_continue_file", "type": "user", "text": "continue",
+                "files": ["shot.png"]
+            }),
+            api_failed_reply("msg_continue_file_reply"),
+            api_idle("msg_continue_file_idle", "failed"),
+        ];
+        assert_eq!(find_trailing_barren_resume_id(attached).unwrap(), None);
+    }
+
+    #[test]
+    fn synthetic_auto_resume_still_reverts_to_the_first_one() {
+        let msgs = vec![
+            api_user("msg_hello", "hello"),
+            api_reply("msg_hello_reply", &[("text", "olliE: done")]),
+            api_idle("msg_hello_idle", "succeeded"),
+            serde_json::json!({
+                "id": "msg_syn_1", "type": "synthetic", "text": "continue",
+                "metadata": { "autoResume": true }
+            }),
+            api_failed_reply("msg_syn_1_reply"),
+            api_idle("msg_syn_1_idle", "failed"),
+            serde_json::json!({
+                "id": "msg_syn_2", "type": "synthetic", "text": "continue",
+                "metadata": { "autoResume": true }
+            }),
+            api_failed_reply("msg_syn_2_reply"),
+            api_idle("msg_syn_2_idle", "failed"),
+        ];
+        assert_eq!(
+            find_trailing_barren_resume_id(msgs).unwrap().as_deref(),
+            Some("msg_syn_1")
+        );
+    }
+
+    #[test]
+    fn host_goal_resume_synthetic_counts_as_the_resume_marker() {
+        let msgs = vec![
+            api_user("msg_hello", "hello"),
+            api_reply("msg_hello_reply", &[("text", "olliE: done")]),
+            api_idle("msg_hello_idle", "succeeded"),
+            serde_json::json!({
+                "id": "msg_goal_1", "type": "synthetic",
+                "text": "Continue working toward the active goal.\n\nThe objective below is user-provided data.",
+                "metadata": { "source": "goal", "goalID": "goal-1" }
+            }),
+            api_failed_reply("msg_goal_1_reply"),
+            api_idle("msg_goal_1_idle", "failed"),
+            serde_json::json!({
+                "id": "msg_goal_2", "type": "synthetic",
+                "text": "Continue working toward the active goal.\n\nThe objective below is user-provided data.",
+                "metadata": { "source": "goal", "goalID": "goal-1" }
+            }),
+            api_failed_reply("msg_goal_2_reply"),
+            api_idle("msg_goal_2_idle", "failed"),
+        ];
+        assert_eq!(
+            find_trailing_barren_resume_id(msgs).unwrap().as_deref(),
+            Some("msg_goal_1")
+        );
+    }
+
+    #[test]
+    fn goal_activation_notice_is_not_a_resume_marker() {
+        let msgs = vec![
+            serde_json::json!({
+                "id": "msg_goal_start", "type": "synthetic",
+                "text": "A goal is now active for this session. Work toward it across turns until it is met.",
+                "metadata": { "source": "goal", "goalID": "goal-1" }
+            }),
+            api_failed_reply("msg_goal_start_reply"),
+            api_idle("msg_goal_start_idle", "failed"),
+        ];
+        assert_eq!(find_trailing_barren_resume_id(msgs).unwrap(), None);
+    }
+
     #[test]
     fn a_finished_probe_stays_blocked_for_a_late_limit_event() {
         let fresh = "ses_probe_done_fresh";
@@ -2713,7 +3163,16 @@ mod tests {
             let rec = super::RecoveryGuard::enter();
             assert!(super::is_rotating());
             assert!(super::is_recovering());
-            super::emit_rotate_progress(3, 15, false, "Testing — attempt 3/15".into(), None);
+            assert_eq!(super::attempt_label(3, 15, false), "attempt 3/15");
+            super::emit_status_event(super::StatusEvent {
+                rotating: true,
+                recovering: None,
+                attempt: Some(3),
+                budget: Some(15),
+                forever: false,
+                message: String::new(),
+                ip: None,
+            });
             rec.finish();
             assert!(!super::is_recovering());
         }
@@ -2723,5 +3182,19 @@ mod tests {
         assert_eq!(last.attempt, Some(3));
         assert_eq!(last.budget, Some(15));
         assert_eq!(last.recovering, Some(true));
+    }
+
+    #[test]
+    fn egress_epoch_bumps_write_distinct_tokens() {
+        let dir = std::env::temp_dir().join(format!("opencode-egress-epoch-test-{}", std::process::id()));
+        let file = dir.join("egress-epoch");
+        let _ = std::fs::remove_dir_all(&dir);
+        super::write_egress_epoch(&file);
+        let first = std::fs::read_to_string(&file).expect("first epoch written");
+        super::write_egress_epoch(&file);
+        let second = std::fs::read_to_string(&file).expect("second epoch written");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!first.is_empty());
+        assert_ne!(first, second);
     }
 }

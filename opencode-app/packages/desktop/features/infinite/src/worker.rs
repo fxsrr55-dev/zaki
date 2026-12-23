@@ -254,7 +254,6 @@ pub enum WorkerMsg {
         /// The person picked Auto; the bar highlights Auto instead of the route it found.
         auto_route: bool,
         auto_rotate: bool,
-        fast_rotate: bool,
         attempts: i64,
         country: String,
         custom: String,
@@ -299,7 +298,6 @@ pub enum WorkerMsg {
     },
     OptionsSaved {
         auto_rotate: bool,
-        fast_rotate: bool,
         attempts: i64,
         country: String,
         custom: String,
@@ -514,7 +512,6 @@ pub fn spawn_boot(
         let opts = infinite_core::engine::get_options().unwrap_or(Value::Null);
         let auto_rotate = opts["auto"].as_bool().unwrap_or(true);
         let auto_route = opts["autoRoute"].as_bool().unwrap_or(false);
-        let fast_rotate = opts["fast"].as_bool().unwrap_or(false);
         let attempts = opts["attempts"].as_i64().unwrap_or(20);
         let country = opts["country"].as_str().unwrap_or("").to_string();
         let custom = opts["custom"].as_str().unwrap_or("").to_string();
@@ -558,7 +555,6 @@ pub fn spawn_boot(
                 mode,
                 auto_route,
                 auto_rotate,
-                fast_rotate,
                 attempts,
                 country,
                 custom,
@@ -917,7 +913,6 @@ pub fn spawn_stop_rotate_forever(tx: mpsc::Sender<WorkerMsg>, waker: Option<Wake
             &waker,
             WorkerMsg::OptionsSaved {
                 auto_rotate: saved["auto"].as_bool().unwrap_or(true),
-                fast_rotate: saved["fast"].as_bool().unwrap_or(false),
                 attempts: saved["attempts"].as_i64().unwrap_or(20),
                 country: saved["country"].as_str().unwrap_or("").to_string(),
                 custom: saved["custom"].as_str().unwrap_or("").to_string(),
@@ -969,7 +964,6 @@ pub fn spawn_check_ip(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>, manual:
 #[derive(Clone, Debug)]
 pub struct SaveOptionsInput {
     pub auto: bool,
-    pub fast: bool,
     pub attempts: i64,
     pub country: String,
     pub custom: String,
@@ -1000,7 +994,6 @@ pub fn spawn_save_and_reapply(
         let mut opts = infinite_core::engine::get_options().unwrap_or_else(|_| json!({}));
         if let Some(obj) = opts.as_object_mut() {
             obj.insert("auto".into(), Value::Bool(input.auto));
-            obj.insert("fast".into(), Value::Bool(input.fast));
             obj.insert("attempts".into(), serde_json::json!(input.attempts.clamp(15, 50)));
             obj.insert("country".into(), Value::String(input.country));
             obj.insert("custom".into(), Value::String(input.custom));
@@ -1019,7 +1012,6 @@ pub fn spawn_save_and_reapply(
             &waker,
             WorkerMsg::OptionsSaved {
                 auto_rotate: saved["auto"].as_bool().unwrap_or(input.auto),
-                fast_rotate: saved["fast"].as_bool().unwrap_or(input.fast),
                 attempts: saved["attempts"].as_i64().unwrap_or(20),
                 country: saved["country"].as_str().unwrap_or("").to_string(),
                 custom: saved["custom"].as_str().unwrap_or("").to_string(),
@@ -1197,7 +1189,6 @@ pub fn spawn_use_free_list(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>) {
             &waker,
             WorkerMsg::OptionsSaved {
                 auto_rotate: saved["auto"].as_bool().unwrap_or(true),
-                fast_rotate: saved["fast"].as_bool().unwrap_or(false),
                 attempts: saved["attempts"].as_i64().unwrap_or(20),
                 country: saved["country"].as_str().unwrap_or("").to_string(),
                 custom: String::new(),
@@ -1274,7 +1265,6 @@ pub fn spawn_restore_defaults(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>)
         let mut opts = infinite_core::engine::get_options().unwrap_or_else(|_| json!({}));
         if let Some(obj) = opts.as_object_mut() {
             obj.insert("auto".into(), Value::Bool(true));
-            obj.insert("fast".into(), Value::Bool(false));
             obj.insert("rotateForever".into(), Value::Bool(false));
             obj.insert("autoResumeGoal".into(), Value::Bool(false));
             obj.insert("country".into(), Value::String(String::new()));
@@ -1287,7 +1277,6 @@ pub fn spawn_restore_defaults(tx: mpsc::Sender<WorkerMsg>, waker: Option<Waker>)
             &waker,
             WorkerMsg::OptionsSaved {
                 auto_rotate: saved["auto"].as_bool().unwrap_or(true),
-                fast_rotate: saved["fast"].as_bool().unwrap_or(false),
                 attempts: saved["attempts"].as_i64().unwrap_or(20),
                 country: saved["country"].as_str().unwrap_or("").to_string(),
                 custom: saved["custom"].as_str().unwrap_or("").to_string(),

@@ -96,8 +96,8 @@ fn append_history(path: &std::path::Path, item: Value) -> Result<(), String> {
         Err(e) => return Err(e),
     };
     items.push(item);
-    if items.len() > 10 {
-        let drop = items.len() - 10;
+    if items.len() > 100 {
+        let drop = items.len() - 100;
         items.drain(0..drop);
     }
     if let Some(parent) = path.parent() {
@@ -150,6 +150,143 @@ fn record_result(mode: &str, result: &Value) {
     let ip = result["ip"].as_str().unwrap_or("");
     let reported = result["mode"].as_str().filter(|s| !s.is_empty()).unwrap_or(mode);
     record_history(reported, ok, ip);
+    if ok {
+        mark_recovered("rotation");
+    }
+}
+
+fn now_ms_u64() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn events_file() -> std::path::PathBuf {
+    host::state_dir().join("infinite-limit-events.json")
+}
+
+fn events_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn load_limit_events() -> Vec<Value> {
+    std::fs::read_to_string(events_file())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_limit_events(events: &[Value]) {
+    let path = events_file();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string(events) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+fn record_limit_event(session_id: &str) {
+    let _guard = events_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut events = load_limit_events();
+    // The plugin retry hook and failed-event handler can both report the same limit; one open
+    // event per session keeps the timeline and recovery averages honest.
+    if events.iter().any(|ev| {
+        ev["recoveredAt"].is_null() && ev["sessionID"].as_str() == Some(session_id)
+    }) {
+        return;
+    }
+    events.push(json!({
+        "at": now_ms_u64(),
+        "sessionID": session_id,
+        "kind": "limit",
+        "recoveredAt": Value::Null,
+        "recoveryMs": Value::Null,
+    }));
+    if events.len() > 200 {
+        let drop = events.len() - 200;
+        events.drain(0..drop);
+    }
+    write_limit_events(&events);
+}
+
+fn mark_recovered(reason: &str) {
+    let _guard = events_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut events = load_limit_events();
+    let at = now_ms_u64();
+    let mut changed = false;
+    for ev in &mut events {
+        if ev["recoveredAt"].is_null() {
+            let started = ev["at"].as_u64().unwrap_or(at);
+            ev["recoveredAt"] = json!(at);
+            ev["recoveryMs"] = json!(at.saturating_sub(started));
+            ev["reason"] = json!(reason);
+            changed = true;
+        }
+    }
+    if changed {
+        write_limit_events(&events);
+    }
+}
+
+/// Watch-loop rotations bypass the control HTTP rotate routes; record their result so limit
+/// events settle and connection history / exit health stay complete.
+pub(crate) fn record_watch_rotation(result: &Value) {
+    if result["ok"].as_bool() != Some(true) {
+        return;
+    }
+    let mode = eng::get_mode()
+        .ok()
+        .and_then(|m| m.as_str().map(ToOwned::to_owned))
+        .unwrap_or_else(|| "AUTO".into());
+    record_result(&mode, result);
+}
+
+/// Dashboard summary: limit timeline, latest recovery duration and per-exit success rates.
+fn dashboard_extra() -> Value {
+    let events = load_limit_events();
+    let history = load_history().unwrap_or_default();
+    let mut exits: std::collections::BTreeMap<String, (u64, u64)> = std::collections::BTreeMap::new();
+    for item in &history {
+        let ip = item["ip"].as_str().filter(|s| !s.is_empty()).unwrap_or("unknown");
+        let ok = item["ok"].as_bool() == Some(true);
+        let slot = exits.entry(ip.to_string()).or_insert((0, 0));
+        slot.0 += u64::from(ok);
+        slot.1 += 1;
+    }
+    let exit_stats: Vec<Value> = exits
+        .into_iter()
+        .map(|(ip, (ok, total))| {
+            json!({
+                "ip": ip,
+                "ok": ok,
+                "total": total,
+                "successRate": if total == 0 { 0.0 } else { ok as f64 / total as f64 },
+            })
+        })
+        .collect();
+    let recovered: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["recoveryMs"].as_u64().is_some())
+        .collect();
+    let avg_recovery_ms = if recovered.is_empty() {
+        Value::Null
+    } else {
+        let sum: u64 = recovered.iter().filter_map(|e| e["recoveryMs"].as_u64()).sum();
+        json!(sum / recovered.len() as u64)
+    };
+    let latest_recovery_ms = recovered.last().and_then(|e| e["recoveryMs"].as_u64());
+    let open = events.iter().filter(|e| e["recoveredAt"].is_null()).count();
+    json!({
+        "limitEvents": events,
+        "limitEventCount": events.len(),
+        "openLimitEvents": open,
+        "latestRecoveryMs": latest_recovery_ms,
+        "avgRecoveryMs": avg_recovery_ms,
+        "perExit": exit_stats,
+    })
 }
 
 /// Sidecar-owned token tracker. The engine's own tracker expects the host's SSE stream; the
@@ -405,12 +542,58 @@ pub async fn dispatch(
             let stats = tokio::task::spawn_blocking(refresh_token_stats)
                 .await
                 .unwrap_or(Value::Null);
+            let extra = dashboard_extra();
             ok(json!({
                 "ok": true,
                 "allTime": stats["allTime"],
                 "ip": stats["ip"],
                 "ipTokens": stats["ipTokens"],
                 "ipCount": stats["ipCount"],
+                "limitEvents": extra["limitEvents"],
+                "openLimitEvents": extra["openLimitEvents"],
+                "latestRecoveryMs": extra["latestRecoveryMs"],
+                "avgRecoveryMs": extra["avgRecoveryMs"],
+                "perExit": extra["perExit"],
+            }))
+        }
+
+        ("GET", "/dashboard") => {
+            let stats = tokio::task::spawn_blocking(refresh_token_stats)
+                .await
+                .unwrap_or(Value::Null);
+            let extra = dashboard_extra();
+            ok(json!({
+                "ok": true,
+                "allTime": stats["allTime"],
+                "ip": stats["ip"],
+                "ipTokens": stats["ipTokens"],
+                "ipCount": stats["ipCount"],
+                "limitEvents": extra["limitEvents"],
+                "openLimitEvents": extra["openLimitEvents"],
+                "latestRecoveryMs": extra["latestRecoveryMs"],
+                "avgRecoveryMs": extra["avgRecoveryMs"],
+                "perExit": extra["perExit"],
+            }))
+        }
+
+        ("GET", "/export") => {
+            let stats = tokio::task::spawn_blocking(refresh_token_stats)
+                .await
+                .unwrap_or(Value::Null);
+            let extra = dashboard_extra();
+            let history = load_history().unwrap_or_default();
+            ok(json!({
+                "ok": true,
+                "exportedAt": now_ms_u64(),
+                "tokens": {
+                    "allTime": stats["allTime"],
+                    "ip": stats["ip"],
+                    "ipTokens": stats["ipTokens"],
+                    "ipCount": stats["ipCount"],
+                },
+                "history": history,
+                "limitEvents": extra["limitEvents"],
+                "perExit": extra["perExit"],
             }))
         }
 
@@ -557,6 +740,9 @@ pub async fn dispatch(
             if session_id.is_empty() {
                 return (400, json!({ "ok": false, "message": "sessionID is required" }));
             }
+            // Record first: a fast rotation can finish and settle the event before the handler
+            // returns, and the event must exist for that recovery to attach to.
+            record_limit_event(&session_id);
             let handled = infinite_core::watch::request_limit_recovery(&session_id);
             ok(json!({ "ok": true, "handled": handled }))
         }

@@ -2,6 +2,9 @@
 
 #![forbid(unsafe_code)]
 
+use crate::secret_vault::{
+    self, ACCOUNT_PROVIDER_DEEPAI_KEY, ACCOUNT_PROVIDER_OMNIROUTE_KEY,
+};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 #[cfg(target_os = "windows")]
@@ -299,7 +302,149 @@ fn write_config(file: &Path, config: &Map<String, Value>) -> Result<(), String> 
     Ok(())
 }
 
-fn provider_keyed(def: &Map<String, Value>) -> bool {
+/// Plaintext credentials left in `opencode.json` by older builds, used only for one-time migration
+/// into the credential vault.
+fn legacy_provider_keys(providers: &Map<String, Value>) -> (String, String) {
+    let deep = obj_map(providers.get("deepai"));
+    let deep_settings = obj_map(deep.get("settings"));
+    let deep_headers = obj_map(deep.get("headers"));
+    let deep_key = deep_settings
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            deep_headers
+                .get("api-key")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("")
+        .to_string();
+    let omni = obj_map(providers.get("omniroute"));
+    let omni_settings = obj_map(omni.get("settings"));
+    let omni_key = omni_settings
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string();
+    (deep_key, omni_key)
+}
+
+/// Removes plaintext key material for one account from the provider definitions. Returns true when
+/// anything was stripped.
+fn strip_plaintext_key(providers: &mut Map<String, Value>, account: &str) -> bool {
+    let mut changed = false;
+    match account {
+        ACCOUNT_PROVIDER_DEEPAI_KEY => {
+            if let Some(Value::Object(deep)) = providers.get_mut("deepai") {
+                if let Some(Value::Object(settings)) = deep.get_mut("settings")
+                    && settings.remove("apiKey").is_some()
+                {
+                    changed = true;
+                }
+                if let Some(Value::Object(headers)) = deep.get_mut("headers")
+                    && headers.remove("api-key").is_some()
+                {
+                    changed = true;
+                }
+            }
+        }
+        ACCOUNT_PROVIDER_OMNIROUTE_KEY => {
+            if let Some(Value::Object(omni)) = providers.get_mut("omniroute")
+                && let Some(Value::Object(settings)) = omni.get_mut("settings")
+                && settings.remove("apiKey").is_some()
+            {
+                changed = true;
+            }
+        }
+        _ => {}
+    }
+    changed
+}
+
+#[derive(Default)]
+struct ResolvedProviderKeys {
+    deepai: String,
+    omniroute: String,
+    notice: String,
+    changed: bool,
+}
+
+fn resolve_provider_key(
+    providers: &mut Map<String, Value>,
+    account: &str,
+    legacy: &str,
+    label: &str,
+    notice: &mut Vec<String>,
+    changed: &mut bool,
+) -> String {
+    match secret_vault::get(account) {
+        Ok(Some(v)) if !v.trim().is_empty() => {
+            *changed |= strip_plaintext_key(providers, account);
+            v
+        }
+        Ok(_) if !legacy.is_empty() => match secret_vault::set(account, legacy) {
+            Ok(()) => {
+                *changed |= strip_plaintext_key(providers, account);
+                legacy.to_string()
+            }
+            Err(e) => {
+                notice.push(format!("{label} vault migration deferred: {e}"));
+                legacy.to_string()
+            }
+        },
+        Ok(_) => String::new(),
+        Err(e) => {
+            notice.push(format!("{label} vault read failed: {e}"));
+            legacy.to_string()
+        }
+    }
+}
+
+/// Reads provider keys from the vault, migrating any legacy plaintext keys into it. The vault write
+/// must succeed before the plaintext copy is stripped from the in-memory provider definitions.
+fn resolve_vault_keys(
+    providers: &mut Map<String, Value>,
+    notice: &mut Vec<String>,
+) -> ResolvedProviderKeys {
+    let (legacy_deep, legacy_omni) = legacy_provider_keys(providers);
+    let mut changed = false;
+    let deepai = resolve_provider_key(
+        providers,
+        ACCOUNT_PROVIDER_DEEPAI_KEY,
+        &legacy_deep,
+        "DeepAI",
+        notice,
+        &mut changed,
+    );
+    let omniroute = resolve_provider_key(
+        providers,
+        ACCOUNT_PROVIDER_OMNIROUTE_KEY,
+        &legacy_omni,
+        "OmniRoute",
+        notice,
+        &mut changed,
+    );
+    ResolvedProviderKeys {
+        deepai,
+        omniroute,
+        notice: notice.join(" "),
+        changed,
+    }
+}
+
+fn vault_key_present(account: &str) -> bool {
+    secret_vault::has(account)
+}
+
+fn provider_keyed(def: &Map<String, Value>, vaulted: bool) -> bool {
+    if vaulted {
+        return true;
+    }
     obj_map(def.get("settings"))
         .get("apiKey")
         .and_then(|v| v.as_str())
@@ -309,8 +454,8 @@ fn provider_keyed(def: &Map<String, Value>) -> bool {
 /// The shipped profile carries full model catalogs (OmniRoute alone lists thousands of entries).
 /// They only mean something once the provider can answer, so an unconnected provider keeps an
 /// empty list and the picker stays clean; `save_providers` writes the live list on connect.
-fn drop_shipped_models(def: &mut Map<String, Value>, shipped: Option<&Value>) {
-    if provider_keyed(def) {
+fn drop_shipped_models(def: &mut Map<String, Value>, shipped: Option<&Value>, vaulted: bool) {
+    if provider_keyed(def, vaulted) {
         return;
     }
     let models = def.get("models").cloned().unwrap_or(Value::Null);
@@ -330,8 +475,10 @@ pub async fn ensure_providers() -> Result<Value, String> {
     let profile = read_profile()?;
     let had_singular = config.contains_key("provider");
     let mut providers = migrate(&mut config);
+    let mut notices: Vec<String> = Vec::new();
+    let keys = resolve_vault_keys(&mut providers, &mut notices);
     let mut added = Vec::new();
-    let mut changed = had_singular;
+    let mut changed = had_singular || keys.changed;
 
     for id in ["deepai", "omniroute"] {
         let shipped = profile.get(id);
@@ -347,13 +494,19 @@ pub async fn ensure_providers() -> Result<Value, String> {
             changed = bump_deepai_lane(&mut headers) || changed;
             headers.remove("X-DeepAI-Code-Instance");
             headers.remove("X-DeepAI-Code-Machine");
+            headers.remove("api-key");
             def.insert(
                 "headers".into(),
                 Value::Object(deepai_headers(Some(&Value::Object(headers)))),
             );
         }
+        let vaulted = if id == "deepai" {
+            !keys.deepai.is_empty()
+        } else {
+            !keys.omniroute.is_empty()
+        };
         let before = def.get("models").cloned();
-        drop_shipped_models(&mut def, shipped.and_then(|d| d.get("models")));
+        drop_shipped_models(&mut def, shipped.and_then(|d| d.get("models")), vaulted);
         changed = changed || def.get("models") != before.as_ref();
         providers.insert(id.into(), Value::Object(def));
     }
@@ -367,6 +520,9 @@ pub async fn ensure_providers() -> Result<Value, String> {
     Ok(serde_json::json!({
         "file": file.to_string_lossy(),
         "added": added,
+        "deepaiKeyVaulted": !keys.deepai.is_empty(),
+        "omnirouteKeyVaulted": !keys.omniroute.is_empty(),
+        "migrationNotice": keys.notice,
     }))
 }
 
@@ -377,14 +533,32 @@ pub async fn provider_status() -> Result<Value, String> {
     let providers = obj_map(config.get("providers").or_else(|| config.get("provider")));
     let deepai = obj_map(providers.get("deepai"));
     let deepai_settings = obj_map(deepai.get("settings"));
+    let deepai_headers = obj_map(deepai.get("headers"));
     let omni = obj_map(providers.get("omniroute"));
     let omni_settings = obj_map(omni.get("settings"));
+    let deep_legacy = deepai_settings
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+        || deepai_headers
+            .get("api-key")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty());
+    let omni_legacy = omni_settings
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty());
+    let deep_vaulted = vault_key_present(ACCOUNT_PROVIDER_DEEPAI_KEY);
+    let omni_vaulted = vault_key_present(ACCOUNT_PROVIDER_OMNIROUTE_KEY);
     Ok(serde_json::json!({
         "deepai": providers.get("deepai").is_some_and(|v| !v.is_null()),
-        "deepaiKey": deepai_settings.get("apiKey").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
+        "deepaiKey": deep_vaulted || deep_legacy,
+        "deepaiKeyVaulted": deep_vaulted,
         "omniroute": providers.get("omniroute").is_some_and(|v| !v.is_null()),
-        "omnirouteKey": omni_settings.get("apiKey").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
+        "omnirouteKey": omni_vaulted || omni_legacy,
+        "omnirouteKeyVaulted": omni_vaulted,
         "omnirouteUrl": omni_settings.get("baseURL").and_then(|v| v.as_str()).unwrap_or(""),
+        "vaultService": secret_vault::service_name(),
     }))
 }
 
@@ -446,11 +620,33 @@ pub async fn save_providers(
     let mut providers = migrate(&mut config);
     let deepai_trimmed = deepai_key.trim().to_string();
     let omni_key_trimmed = omniroute_key.trim().to_string();
-    let cur_omni_url = provider_status()
-        .await
-        .ok()
-        .and_then(|v| v["omnirouteUrl"].as_str().map(ToOwned::to_owned))
+    let mut notices: Vec<String> = Vec::new();
+    let existing = resolve_vault_keys(&mut providers, &mut notices);
+    let cur_omni_url = obj_map(providers.get("omniroute"))
+        .get("settings")
+        .and_then(|v| v.get("baseURL"))
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned)
         .unwrap_or_default();
+    // Vault writes must succeed before any metadata/config changes are persisted.
+    if !deepai_trimmed.is_empty() {
+        secret_vault::set(ACCOUNT_PROVIDER_DEEPAI_KEY, &deepai_trimmed)
+            .map_err(|e| format!("Could not save DeepAI key to the credential vault: {e}"))?;
+    }
+    if !omni_key_trimmed.is_empty() {
+        secret_vault::set(ACCOUNT_PROVIDER_OMNIROUTE_KEY, &omni_key_trimmed)
+            .map_err(|e| format!("Could not save OmniRoute key to the credential vault: {e}"))?;
+    }
+    let deepai_key_value = if deepai_trimmed.is_empty() {
+        existing.deepai
+    } else {
+        deepai_trimmed
+    };
+    let omni_key_value = if omni_key_trimmed.is_empty() {
+        existing.omniroute
+    } else {
+        omni_key_trimmed
+    };
     let normalized_url = normalize_http_url(&omniroute_url);
     let resolved_url = if normalized_url.is_empty() {
         cur_omni_url
@@ -468,26 +664,18 @@ pub async fn save_providers(
     for (k, v) in obj_map(exist_deep.get("settings")) {
         deep_settings.insert(k, v);
     }
-    if !deepai_trimmed.is_empty() {
-        deep_settings.insert("apiKey".into(), Value::String(deepai_trimmed));
-    }
+    deep_settings.remove("apiKey");
     let mut headers = obj_map(prof_deep.get("headers"));
     for (k, v) in obj_map(exist_deep.get("headers")) {
         headers.insert(k, v);
     }
-    if let Some(k) = deep_settings
-        .get("apiKey")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-    {
-        headers.insert("api-key".into(), Value::String(k.to_string()));
-    }
+    headers.remove("api-key");
     let headers = deepai_headers(Some(&Value::Object(headers)));
     deepai.insert("settings".into(), Value::Object(deep_settings));
     deepai.insert("headers".into(), Value::Object(headers));
     // DeepAI's catalog is static, so a signed-in provider gets it back; an anonymous one stays empty
     // like the install left it.
-    if provider_keyed(&deepai) {
+    if !deepai_key_value.is_empty() {
         let listed = deepai
             .get("models")
             .and_then(|v| v.as_object())
@@ -517,15 +705,7 @@ pub async fn save_providers(
             .unwrap_or("")
             .to_string()
     };
-    let target_key = if !omni_key_trimmed.is_empty() {
-        omni_key_trimmed
-    } else {
-        omni_settings
-            .get("apiKey")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
+    let target_key = omni_key_value;
 
     let mut model_note = String::new();
     if !target_url.is_empty() && refresh_omni {
@@ -594,25 +774,31 @@ pub async fn save_providers(
     } else if !target_url.is_empty() {
         omni_settings.insert("baseURL".into(), Value::String(target_url));
     }
-    if !target_key.is_empty() {
-        omni_settings.insert("apiKey".into(), Value::String(target_key));
-    }
+    omni_settings.remove("apiKey");
     omniroute.insert("settings".into(), Value::Object(omni_settings));
     // Never fall back to the shipped catalog: only a list read from the gateway may be listed.
-    drop_shipped_models(&mut omniroute, prof_omni.get("models"));
+    drop_shipped_models(
+        &mut omniroute,
+        prof_omni.get("models"),
+        !target_key.is_empty(),
+    );
     providers.insert("omniroute".into(), Value::Object(omniroute));
 
     config.insert("providers".into(), Value::Object(providers.clone()));
     config.remove("provider");
     write_config(&file, &config)?;
+    let notice = notices.join(" ");
     Ok(serde_json::json!({
         "ok": true,
+        "vaultBacked": true,
+        "vaultService": secret_vault::service_name(),
         "message": format!(
-            "Providers saved in {}. DeepAI: {}; OmniRoute: {}.{}",
+            "Providers saved in {}. DeepAI: {}; OmniRoute: {}.{}{}",
             file.display(),
             if providers.contains_key("deepai") { "listed" } else { "missing" },
             if providers.contains_key("omniroute") { "listed" } else { "missing" },
-            model_note
+            model_note,
+            if notice.is_empty() { String::new() } else { format!(" {notice}") }
         )
     }))
 }
@@ -725,7 +911,10 @@ pub async fn deepai_login() -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::migrate;
+    use super::{
+        ACCOUNT_PROVIDER_DEEPAI_KEY, ACCOUNT_PROVIDER_OMNIROUTE_KEY, drop_shipped_models,
+        legacy_provider_keys, migrate, strip_plaintext_key,
+    };
     use serde_json::{Map, Value};
 
     #[test]
@@ -736,5 +925,50 @@ mod tests {
         assert!(p.contains_key("deepai"));
         assert!(cfg.contains_key("providers"));
         assert!(!cfg.contains_key("provider"));
+    }
+
+    #[test]
+    fn legacy_keys_are_read_from_settings_and_headers() {
+        let providers: Map<String, Value> = serde_json::from_str(
+            r#"{
+                "deepai": {"settings": {}, "headers": {"api-key": "d-key"}},
+                "omniroute": {"settings": {"apiKey": "o-key", "baseURL": "https://x"}}
+            }"#,
+        )
+        .unwrap();
+        let (deep, omni) = legacy_provider_keys(&providers);
+        assert_eq!(deep, "d-key");
+        assert_eq!(omni, "o-key");
+    }
+
+    #[test]
+    fn strip_plaintext_key_removes_both_deepai_copies_and_omni_key() {
+        let mut providers: Map<String, Value> = serde_json::from_str(
+            r#"{
+                "deepai": {"settings": {"apiKey": "d-key", "x": 1}, "headers": {"api-key": "d-key", "y": "2"}},
+                "omniroute": {"settings": {"apiKey": "o-key", "baseURL": "https://x"}}
+            }"#,
+        )
+        .unwrap();
+        assert!(strip_plaintext_key(&mut providers, ACCOUNT_PROVIDER_DEEPAI_KEY));
+        assert!(strip_plaintext_key(&mut providers, ACCOUNT_PROVIDER_OMNIROUTE_KEY));
+        let text = Value::Object(providers).to_string();
+        assert!(!text.contains("d-key"));
+        assert!(!text.contains("o-key"));
+        assert!(!text.contains("apiKey"));
+        assert!(!text.contains("api-key"));
+    }
+
+    #[test]
+    fn drop_shipped_models_keeps_catalog_when_key_is_vaulted() {
+        let mut def: Map<String, Value> = serde_json::from_str(
+            r#"{"models":{"m":{"name":"m"}}}"#,
+        )
+        .unwrap();
+        let shipped = def.get("models").cloned();
+        drop_shipped_models(&mut def, shipped.as_ref(), true);
+        assert!(def.get("models").and_then(|v| v.as_object()).is_some_and(|m| !m.is_empty()));
+        drop_shipped_models(&mut def, shipped.as_ref(), false);
+        assert_eq!(def.get("models").and_then(|v| v.as_object()).map(|m| m.is_empty()), Some(true));
     }
 }

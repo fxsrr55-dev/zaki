@@ -39,8 +39,8 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tor_proxy::{
-    pick_proxy, proxy_works as tor_proxy_works, refill_pool, rotate_proxy_cancellable, rotate_socks,
-    rotate_tor, rotate_vpn, start_tor, stop_tor,
+    pick_proxy, proxy_works, refill_pool, rotate_proxy, rotate_socks, rotate_tor, rotate_vpn,
+    start_tor, stop_tor,
 };
 use warp::{connect_warp, warp_direct_stop, warp_proxy};
 
@@ -1155,34 +1155,11 @@ pub async fn rotate(m: String) -> Result<Value, String> {
     rotate_cancellable(m, None).await
 }
 
-pub(crate) async fn proxy_works(p: &str) -> bool {
-    tor_proxy_works(p).await
-}
-
-pub(crate) fn set_active_proxy(proxy: Option<String>) {
-    let mut changed = false;
-    update_saved(|s| {
-        if s.proxy != proxy {
-            s.proxy = proxy;
-            changed = true;
-        }
-    });
-    if !changed {
-        return;
-    }
-    drop_gate_tunnels();
-    bump_egress_epoch();
-}
-
-pub(crate) async fn check_proxy_exit_ip(proxy: &str) -> Option<String> {
-    net::exit_ip(Some(proxy), "10", 12_000).await
-}
-
 pub(crate) async fn rotate_cancellable(m: String, cancel_at: Option<u64>) -> Result<Value, String> {
     let res = match m.as_str() {
         "WARP" => Ok(warp::rotate_warp_cancellable(cancel_at).await),
         "TOR" => Ok(rotate_tor().await),
-        "PROXY" => Ok(rotate_proxy_cancellable(cancel_at).await),
+        "PROXY" => Ok(rotate_proxy().await),
         "SOCKS" => Ok(rotate_socks().await),
         "MULLVAD" | "WINDSCRIBE" => rotate_vpn(&m).await,
         "PSIPHON" => Ok(rotate_psiphon().await),
@@ -1782,7 +1759,6 @@ pub async fn check_ip() -> Result<Value, String> {
         spawn_socks_bridge(SOCKS_HTTP, false);
     }
     let url = upstream_url();
-    let active_rotation = is_rotating() || st().lock().ok().is_some_and(|g| g.locked);
     if mode == "PROXY" && url.is_none() {
         return Ok(serde_json::json!({ "ok": false, "message": "connecting…" }));
     }
@@ -1806,6 +1782,7 @@ pub async fn check_ip() -> Result<Value, String> {
     } else {
         ip
     };
+    let active_rotation = is_rotating() || st().lock().ok().is_some_and(|g| g.locked);
     if ip.is_none()
         && mode == "WARP"
         && warp_down
@@ -2118,23 +2095,6 @@ pub(crate) async fn rotate_until_answer_from(max_tries: i64, base: i64) -> Resul
             forever_pause(cancel_at).await;
             if rotation_cancelled(cancel_at) {
                 continue;
-            }
-        }
-        if net["reused"].as_bool() == Some(true) {
-            let wait_s = net["nextChangeSecs"].as_u64().unwrap_or(5).clamp(2, 20);
-            let old_s = net["ip"].as_str().map(ToOwned::to_owned);
-            emit_rotate_progress(
-                tries,
-                budget,
-                forever,
-                format!(
-                    "Proxy cooldown — keeping old proxy, retrying in {wait_s}s ({})…",
-                    attempt_label(next_try, budget, forever)
-                ),
-                old_s,
-            );
-            if cancellable_sleep(Duration::from_secs(wait_s), Some(cancel_at)).await {
-                return Ok(stopped_value(load_saved().mode));
             }
         }
         if route_is_spent(fails, limit_streak, load_saved().auto_route) {

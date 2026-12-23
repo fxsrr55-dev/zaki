@@ -116,6 +116,10 @@ pub fn resource_dirs() -> Vec<PathBuf> {
         out.push(dir.to_path_buf());
         out.push(dir.join("resources"));
         out.push(dir.join("shared"));
+        if let Some(parent) = dir.parent() {
+            out.push(parent.to_path_buf());
+            out.push(parent.join("resources"));
+        }
     }
     if let Ok(mut cur) = std::env::current_dir() {
         for _ in 0..8 {
