@@ -36,7 +36,7 @@ module.exports = plugin.defineWindow((ctx) => {
     // server plugin over RPC. The first control call waits for it; a failed fetch is retried by the
     // next poll rather than latching.
     api.configure(ctx.GetService("Http"), async () => {
-        const res = await Server.RpcAsync("opencode.infinite", "control");
+        const res = await Server.RpcAsync("opencode.infinite", "control", {});
         const value = res && res.ok && res.json && res.json.output ? res.json.output.token : null;
         if (typeof value !== "string" || !value) {
             const why = res && res.error ? res.error : res && res.status ? "HTTP " + res.status : "no answer";
