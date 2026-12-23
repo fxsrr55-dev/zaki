@@ -24,7 +24,7 @@ Both versions talk to the same CLI sidecar and use the same connection modes, so
 | The legacy Electron app (last release: 2.66.1) | **Electron desktop**, run [OpenCode Infinite.exe](https://gitlab.com/api/v4/projects/88367491/packages/generic/opencode-infinite-desktop/2.66.1/OpenCode-Infinite.exe) |
 | A single file that runs in a terminal | [OpenCode Infinite.bat](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/OpenCode%20Infinite.bat?inline=false) on Windows or [opencode-infinite.sh](https://gitlab.com/jekooo/opencode-infinite/-/raw/main/opencode-infinite.sh?inline=false) on Linux |
 | To continue a chat after a free-tier limit | either desktop with **Auto** enabled |
-| To use the same recovery engine inside normal OpenCode (CLI/TUI + Desktop) | the plugin release [plugin v0.4.0](https://gitlab.com/jekooo/opencode-infinite/-/releases/plugin-v0.4.0) (`powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install-release.ps1 -Run` from a clone, or the one-liner in [`plugin/README.md`](plugin/README.md)) |
+| To use the same recovery engine inside normal OpenCode (CLI/TUI + Desktop) | the plugin release [plugin v0.5.0](https://gitlab.com/jekooo/opencode-infinite/-/releases/plugin-v0.5.0) (`powershell -NoProfile -ExecutionPolicy Bypass -File .\plugin\install-release.ps1 -Run` from a clone, or the one-liner in [`plugin/README.md`](plugin/README.md)) |
 
 Verify a download against `SHA256SUMS` before running it.
 
@@ -71,9 +71,9 @@ The Rune setup for Windows installs per user into `%LOCALAPPDATA%\Programs\OpenC
 
 macOS builds need a Mac to compile, so this release has none; the macOS Electron 2.2.32 above still works. Neither app is code-signed: verify the SHA-256 in `SHA256SUMS` before running it.
 
-## Plugin release (plugin-v0.4.0)
+## Plugin release (plugin-v0.5.0)
 
-The plugin ships separately under the [`plugin-v0.4.0`](https://gitlab.com/jekooo/opencode-infinite/-/releases/plugin-v0.4.0) tag. The archive `opencode-infinite-plugin-0.4.0.zip` (plugin sources, prebuilt Windows x64 sidecar, DeepAI native addon, wireproxy, Tor with pluggable transports and Psiphon) lives in the package registry; the bootstrap installer verifies it against `SHA256SUMS`, extracts to `%LOCALAPPDATA%\Programs\opencode-infinite-plugin` and registers the plugin:
+The plugin ships separately under the [`plugin-v0.5.0`](https://gitlab.com/jekooo/opencode-infinite/-/releases/plugin-v0.5.0) tag. The archive `opencode-infinite-plugin-0.5.0.zip` (plugin sources, prebuilt Windows x64 sidecar, DeepAI native addon, wireproxy, Tor with pluggable transports and Psiphon) lives in the package registry; the bootstrap installer verifies it against `SHA256SUMS`, extracts to `%LOCALAPPDATA%\Programs\opencode-infinite-plugin` and registers the plugin. 0.5.0 adds Windows Credential Manager storage for provider keys, dashboard/token/limit-event telemetry (`/infinite tokens`, `dashboard`, `export`) and recovery timing fixes, and removes fast-rotate mode:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -Command "iwr https://gitlab.com/jekooo/opencode-infinite/-/raw/main/plugin/install-release.ps1 -UseBasicParsing -OutFile $env:TEMP\install-oc-infinite-plugin.ps1; & $env:TEMP\install-oc-infinite-plugin.ps1 -Run"
