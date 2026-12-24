@@ -248,18 +248,20 @@ function basicPage(view, env) {
     const busy = !!state.busy;
 
     return ui.col({ key: "inf-tab-basic", w: "full", gap: 22 }, [
-        pageHead(ui, "inf-head-basic", "General",
-            "Auto-rotation behavior, exit country, speed checks, and bar layout."),
-        group(ui, "inf-card-limit", "Auto-rotate", "", [
-            toggleRow(ui, "inf-t-auto", "Auto-rotate on free limit",
-                "Changes the exit IP and retries the same request when provider.free-limit fires.",
-                opt.auto !== false, (on) => actions.saveOptions({ auto: on }), busy),
-            toggleRow(ui, "inf-t-autoroute", "Auto route failover",
-                "When a route runs out of clean exits, AUTO advances to the next configured route.",
-                !!opt.autoRoute, (on) => actions.setAutoRoute(on), busy),
-            toggleRow(ui, "inf-cb-auto-resume-goal", "Auto-resume paused goal",
-                "Resumes a goal paused by a free limit after finding a clean IP.",
-                !!opt.autoResumeGoal, (on) => actions.saveOptions({ autoResumeGoal: on }), busy),
+        pageHead(ui, "inf-head-basic", "Connection",
+            "Live service status and recovery preferences"),
+        group(ui, "inf-health", "Connection overview", "Last observed activity across sessions", [
+            row(ui, "health-provider", "Provider", state.health?.provider || "Waiting for a retry event",
+                ui.text(state.status?.active || state.status?.mode || "Offline", { size: 12, weight: "semibold" })),
+            row(ui, "health-vpn", "VPN profile", state.health?.vpn || "Unavailable",
+                ui.text(state.status?.ip || "IP unavailable", { size: 12 })),
+            row(ui, "health-usage", "Recorded tokens", state.tokensStale ? "Last update failed" : "All tracked usage · remaining quota unknown",
+                button(ui, "usage-open", String(state.tokens?.allTime?.total ?? "—") + " · Details", { onPress: () => actions.openUsage() })),
+        ]),
+        group(ui, "inf-recovery", "Session recovery", state.health?.detail || "Waiting for server status", [
+            toggleRow(ui, "inf-t-auto", "Timed retry",
+                "One retry when the provider gives a wait time. Otherwise resume manually.",
+                opt.auto !== false, (on) => actions.saveOptions({ auto: on }), busy || !state.status),
         ]),
         group(ui, "inf-card-attempts", "Rotation tuning", "", [
             row(ui, "inf-row-country", "Exit country",

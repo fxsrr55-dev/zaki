@@ -185,6 +185,15 @@ function diagnosticsText(state, look) {
     return lines.join("\n");
 }
 
+function limitRows(ui, t) {
+    const limitEvents = t && Array.isArray(t.limitEvents) ? t.limitEvents : [];
+    return limitEvents.length
+        ? limitEvents.slice(-8).reverse().map((e, i) =>
+              ui.text(fmt.limitEventLine(e), { key: `inf-limit-${i}`, size: 12, color: e.recoveredAt ? tc(ui, "weak") : tc(ui, "warning"), wrap: true }),
+          )
+        : [ui.text("No limit events recorded yet.", { size: 12, color: tc(ui, "weak") })];
+}
+
 function renderStatus(view, env, kind) {
     const { ui, state, look, actions } = env;
     _glassLook = look || null;
@@ -357,12 +366,7 @@ function renderStatus(view, env, kind) {
           ]
         : [ui.text("Token statistics not loaded yet.", { size: 12, color: tc(ui, "weak") })];
 
-    const limitEvents = t && Array.isArray(t.limitEvents) ? t.limitEvents : [];
-    const limitLines = limitEvents.length
-        ? limitEvents.slice(-8).reverse().map((e, i) =>
-              ui.text(fmt.limitEventLine(e), { key: `inf-limit-${i}`, size: 12, color: e.recoveredAt ? tc(ui, "weak") : tc(ui, "warning"), wrap: true }),
-          )
-        : [ui.text("No limit events recorded yet.", { size: 12, color: tc(ui, "weak") })];
+
 
     const perExit = t && Array.isArray(t.perExit) ? t.perExit : [];
     const exitLines = perExit.length
@@ -402,7 +406,7 @@ function renderStatus(view, env, kind) {
         ].filter(Boolean)),
         card(ui, "inf-card-live", "Live route", "Engine state behind the summary.", detailsChildren),
         card(ui, "inf-card-tokens", "Tokens", "Usage the engine watched on this machine.", tokenLines),
-        card(ui, "inf-card-limit-events", "Limit events & recovery", "Provider limit hits and how long recovery took.", limitLines),
+        card(ui, "inf-card-limit-events", "Limit events & recovery", "Provider limit hits and how long recovery took.", limitRows(ui, t)),
         card(ui, "inf-card-exit-health", "Exit health", "Success rate per exit IP from connection history.", exitLines),
         card(ui, "inf-card-history", "Recent connection changes", "The last ten changes on this computer.", historyLines),
         card(ui, "inf-card-shortcuts", "More", "", [
@@ -498,7 +502,7 @@ function renderTokens(view, env) {
             : tiles[0],
         ...summary,
         t
-            ? card(ui, "inf-tk-limit-card", "Limit events & recovery", "Provider limit hits and recovery durations.", limitLines)
+            ? card(ui, "inf-tk-limit-card", "Limit events & recovery", "Provider limit hits and recovery durations.", limitRows(ui, t))
             : null,
         t ? card(ui, "inf-tk-exit-card", "Exit health", "Success rate per exit IP.", exitLines) : null,
     ].filter(Boolean));

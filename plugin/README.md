@@ -1,8 +1,25 @@
 # OpenCode Infinite plugin
 
-The full OpenCode Infinite engine, UI and feature set as an installable OpenCode plugin for the
-CLI/TUI, the server and OpenCode Desktop. No patched fork: install the plugin and OpenCode keeps
-its own UI plus every Infinite surface.
+## Session recovery (experimental)
+
+Install the GUI and server from the same revision. In General, Timed retry uses the shared
+sidecar auto preference. The server uses the provider wait time on quota errors and leaves
+the route unchanged. Turn it off before a request to disable scheduling. A retry already handed
+to OpenCode is controlled by the host. A missing or invalid delay requires manual action.
+One attempt is allowed per session during the wait plus five minutes. Timers are in memory.
+After a terminal failure the fallback needs a known idle session and a readable local
+OpenCode service. It sends a synthetic continuation, never reverts chat history, and cancels
+pending work on interruption, new execution, stream loss or plugin unload. No dedicated goal
+restart is performed. The status panel reports the last observed activity across sessions.
+Provider identity is available after a retry hook. Token totals are local observations.
+
+For Linux NetworkManager only, set INFINITE_VPN_UUID to a VPN or WireGuard profile UUID
+in the OpenCode server environment before launch. This opts into reconnecting that same
+profile after a network error, including if you manually disconnected it after it was observed
+active. Unset the variable and restart the server to disable. No quota error triggers a VPN
+connection. No credentials or elevated commands are requested. Other platforms use manual VPN
+controls. Run the offline tests with Node 24 from plugin/ using
+`node tests/recovery.test.mjs` and `node tests/session-simulation.mjs`.
 
 ```text
 infinite-sidecar.exe (Rust, plugin/sidecar)
@@ -11,9 +28,8 @@ infinite-sidecar.exe (Rust, plugin/sidecar)
   gate proxy  127.0.0.1:18120   <- HTTP_PROXY / HTTPS_PROXY / ALL_PROXY
 
 server half (src/index.ts)
-  retry hook: provider.free-limit -> rotate (when auto is on) -> same request retries
-  events: session.step.failed / session.execution.failed rotate early and auto-resume
-          (synthetic "continue" marker, no visible user bubble)
+  retry hook: bounded retry after a provider-specified wait
+  events: usage accounting and idle-session recovery
   /infinite command for modes, IP, diagnostics and Auto JB
 
 TUI half (src/tui.tsx)
@@ -112,9 +128,7 @@ The config backup is written once as `opencode.json.bak-opencode-infinite`.
 The Infinite settings open in their own modal dialog (`Settings` button, composer pill, titlebar
 commands, `/infinite-settings`), not in OpenCode's Settings page. All fork tabs live there:
 
-- **Basic**: Advanced mode (show every connection mode), Auto-rotate, Exit country, Reinforced
-  WARP, Auto-rotate attempts 15-50, Rotate until it works, Goal auto-resume, Recent connection
-  changes, Restore defaults, Status detail, Voice dictation.
+- **General**: connection overview, usage details, timed retry, route preferences and interface options.
 - **Advanced**: WARP engine auto/builtin/client, Reinforced WARP, Fail closed, chain proxies via
   WARP, proxy list, Change-IP URL, SOCKS5 servers, forget used exits, VPN locations.
 - **Personalization**: look settings persisted through the plugin Store (colors, fonts, zoom,
@@ -212,15 +226,6 @@ when the host instruction loader already includes the same file.
   zoom percent and native window opacity are stored/summarized rather than applied host-wide.
 - Token totals come from `opencode.db`; the per-IP bucket needs the fork host's SSE usage stream,
   which the plugin API does not expose, so `ipTokens` stays empty in the plugin build.
-- Auto-resume of paused `/goal` chats is owned by the fork engine; the plugin's auto-resume runs
-  on `session.execution.failed` after a successful rotation (when Auto-rotate is on). A synthetic
-  `continue` (`ctx.session.synthetic`, `metadata.autoResume = true`) wakes the session without an
-  extra user bubble. Rotation always skips the new-IP probe (about 3 to 4 s instead of about 7 s);
-  if the new IP is already limited the next failure rotates again, and the retry hook still retries
-  the same request immediately when the host invokes it. Trailing `continue` turns that failed
-  without returning content are reverted back to the first barren `continue` before the next resume;
-  a `continue` that produced output is never reverted. The engine waits for the session to go idle
-  and retries `revert/stage` on HTTP 409 so cleanup is not skipped while the session is active.
 - Win+H dictation is triggered through `Process.RunAsync` (`keybd_event`), so it needs Windows.
 
 ## License

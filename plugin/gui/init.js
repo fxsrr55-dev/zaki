@@ -126,6 +126,20 @@ module.exports = plugin.defineWindow((ctx) => {
     let hostLookLoading = false;
     let busyCount = 0;
     let pollFailures = 0;
+    let readingHealth = false;
+    async function readHealth() {
+        if (readingHealth || state.disposed) return;
+        readingHealth = true;
+        try {
+            const res = await Server.RpcAsync("opencode.infinite", "health", {});
+            if (!state.disposed) state.health = res?.ok ? res.json?.output : null;
+        } catch (_) {
+            state.health = null;
+        } finally {
+            readingHealth = false;
+            if (!state.disposed) changed.Fire();
+        }
+    }
     let loadQueue = Promise.resolve();
     let timer = null;
     let themeChangedOff = null;
@@ -312,6 +326,10 @@ module.exports = plugin.defineWindow((ctx) => {
         changed.Fire();
     };
 
+    actions.openUsage = () => {
+        void actions.loadTokens();
+        Dialog.Open("tokens");
+    };
     actions.openStatus = () => {
         void actions.load(true);
         Dialog.Open("status");
@@ -526,6 +544,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const runLoad = async (full) => {
         if (state.disposed) return;
+        void readHealth();
         const res = await api.status().catch(() => null);
         if (state.disposed) return;
         state.pollCount += 1;
@@ -1190,7 +1209,7 @@ module.exports = plugin.defineWindow((ctx) => {
             {
                 key: "inf-auto-toggle",
                 role: "button",
-                label: `Auto-rotate ${autoOn ? "on" : "off"}`,
+                label: `Timed retry ${autoOn ? "on" : "off"}`,
                 help: "Rotates the IP when a limit error shows up or the connection drops. Keeps your session.",
                 gap: 6,
                 px: 10,
@@ -1213,7 +1232,7 @@ module.exports = plugin.defineWindow((ctx) => {
                     fill: autoOn ? ui.hex(g.textSuccess) : g.textWeak,
                     shrink: false,
                 }),
-                ui.text("Auto-rotate", {
+                ui.text("Timed retry", {
                     size: 12,
                     weight: autoOn ? "medium" : "regular",
                     color: ink(look) || (autoOn ? g.textBase : g.textWeak),
@@ -1430,7 +1449,7 @@ module.exports = plugin.defineWindow((ctx) => {
                         ui,
                         "inf-settings-header",
                         "Infinite settings",
-                        "Connection modes, auto-rotate, providers and personalization.",
+                        "Connection modes, timed retries, providers and personalization.",
                         env.look,
                         state,
                     ),
@@ -1595,8 +1614,8 @@ module.exports = plugin.defineWindow((ctx) => {
                     ui.row(
                         { w: "full", gap: 10, align: "center", px: 4, py: 2 },
                         [
-                            ui.text("Auto-rotate", { size: 12, weight: "medium", color: g.textBase, grow: 1 }),
-                            glass.glassSwitch(ui, "inf-pill-auto-switch", "Auto-rotate", autoOn, (on) => actions.saveOptions({ auto: on }), false, look, state),
+                            ui.text("Timed retry", { size: 12, weight: "medium", color: g.textBase, grow: 1 }),
+                            glass.glassSwitch(ui, "inf-pill-auto-switch", "Timed retry", autoOn, (on) => actions.saveOptions({ auto: on }), false, look, state),
                         ],
                     ),
                     ui.box({ w: "full", h: 1, fill: g.dividerSoft }),
@@ -1716,7 +1735,7 @@ module.exports = plugin.defineWindow((ctx) => {
         },
         {
             id: "auto-rotate",
-            title: "Infinite: toggle auto-rotate on free limit",
+            title: "Infinite: toggle timed retry",
             description: "Turn automatic IP rotation on or off",
             group: "Infinite",
             run: () => {
@@ -1802,6 +1821,7 @@ module.exports = plugin.defineWindow((ctx) => {
         .catch(() => null)
         .then(async () => {
             if (state.disposed) return;
+            void readHealth();
             const started = await api.status().catch(() => null);
             if (state.disposed) return;
             if (started && started.ok) {

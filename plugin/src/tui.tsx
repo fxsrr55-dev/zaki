@@ -116,8 +116,8 @@ function statusText(s: Status): string {
     `proxy: ${s.proxy ?? "(direct)"}`,
     `rotating: ${s.rotating ? "yes" : "no"} / recovering: ${s.recovering ? "yes" : "no"}`,
     `spent exits: ${s.burned}`,
-    `auto-rotate: ${o.auto === false ? "off" : "on"} / attempts: ${o.attempts ?? 15}`,
-    `rotate until it works: ${o.rotateForever ? "on" : "off"} / auto-resume goal: ${o.autoResumeGoal ? "on" : "off"}`,
+    `timed retry: ${o.auto === false ? "off" : "on"} / attempts: ${o.attempts ?? 15}`,
+    `rotate until it works: ${o.rotateForever ? "on" : "off"}`,
     `warp engine: ${o.warpEngine ?? "auto"} / warp stable: ${o.warpStable ? "on" : "off"} / fail closed: ${o.failClosed ? "on" : "off"}`,
     `warp tunnel: ${s.warp_direct ? "ready" : "not available"} / tor: ${s.tor ? "active" : "not active"} / auto route: ${o.autoRoute ? "on" : "off"}`,
     s.routes
@@ -402,6 +402,7 @@ export default Plugin.define({
             }
             break
           }
+          case "timed-retry":
           case "auto-rotate": {
             const current = status()?.options?.auto !== false
             await setOptions({ auto: !current })
@@ -443,7 +444,7 @@ export default Plugin.define({
         },
         {
           id: "opencode.infinite.menu",
-          title: "Infinite: command (status|new-ip|mode|fix|stop|force-unlock|lock-holder|auto-route|history|providers|check|auto|off|forget|diagnostics|agents)",
+          title: "Infinite: command (status|timed-retry|new-ip|mode|fix|stop|force-unlock|lock-holder|auto-route|history|providers|check|auto|off|forget|diagnostics|agents)",
           group: "Infinite",
           slash: { name: "infinite", arguments: true },
           run: (input?: string) => runSlash(input),

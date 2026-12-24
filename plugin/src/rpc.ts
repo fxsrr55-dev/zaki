@@ -6,6 +6,15 @@ import { Rpc } from "@opencode/plugin"
 export const InfiniteRpc = Rpc.define({
   id: "opencode.infinite",
   methods: {
+    health: {
+      input: { type: "object", additionalProperties: false },
+      output: {
+        type: "object",
+        properties: { detail: { type: "string" }, vpn: { type: "string" }, provider: { type: "string" } },
+        required: ["detail", "vpn", "provider"],
+        additionalProperties: false,
+      },
+    },
     control: {
       input: { type: "object", additionalProperties: false },
       output: {
