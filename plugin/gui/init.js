@@ -56,6 +56,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
     // Host-owned editors: created once, in a fixed order, so hot reload keeps their text.
     const editors = {
+        wallpaperPath: ctx.CreateEditor(""),
         country: ctx.CreateEditor(""),
         attempts: ctx.CreateEditor("15"),
         proxyList: ctx.CreateEditor(""),
@@ -153,7 +154,7 @@ module.exports = plugin.defineWindow((ctx) => {
                 if (state.disposed) return;
                 if (!res || !res.ok) throw new Error((res && res.message) || "Rune look file was not written");
                 state.hostLookPath = res.path || state.hostLookPath;
-                state.hostLookNote = "Saved. Close and reopen OpenCode Rune to apply.";
+                state.hostLookNote = "Saved to the Infinite look file.";
                 state.hostLookOk = true;
                 changed.Fire();
             })
@@ -323,6 +324,56 @@ module.exports = plugin.defineWindow((ctx) => {
         changed.Fire();
     };
 
+    const wallpaper = Store.Value("infinite.wallpaper.opacity", 0);
+    let request = 0;
+    state.wallOpacity = Number(wallpaper.Get()) || 0;
+    state.wallImage = null;
+    state.wallMessage = "";
+    require("./wallpaper").wallpaperSlot(ctx, ui, () => {
+        changed.Version();
+        return state.wallOpacity && state.wallImage;
+    });
+
+    actions.wallOpacity = (value) => {
+        state.wallOpacity = Math.max(0, Math.min(35, value));
+        wallpaper.Set(state.wallOpacity);
+        if (state.wallImage) state.wallImage.opacity = state.wallOpacity / 100;
+        else if (value) void actions.previewWall();
+        changed.Fire();
+    };
+
+    actions.previewWall = async () => {
+        const id = ++request;
+        const path = currentLook().bgPath;
+        state.wallImage = null;
+        state.wallMessage = path ? "Loading image…" : "";
+        changed.Fire();
+        if (!path) return;
+        try {
+            await hostLookQueue;
+            if (state.disposed || id !== request) return;
+            const data = await api.wallpaperData();
+            if (state.disposed || id !== request || currentLook().bgPath !== path) return;
+            if (!data || !data.ok || data.path !== path || !data.dataUrl) {
+                throw new Error(data?.message || "Check the saved path and sidecar.");
+            }
+            state.wallImage = { src: data.dataUrl, opacity: state.wallOpacity / 100 };
+            state.wallMessage = "Image loaded";
+        } catch (error) {
+            if (state.disposed || id !== request) return;
+            state.wallMessage = hostLookError(error);
+        }
+        changed.Fire();
+    };
+    actions.saveWallpaper = (raw) => {
+        const bgPath = lookMod.normalizeBgPath(raw);
+        if (raw && !bgPath) return toast("Use an absolute image path.", "error");
+        if (!bgPath) actions.wallOpacity(0);
+        actions.toggleLook({ bgPath });
+        setEditor("wallpaperPath", bgPath);
+        void actions.previewWall();
+    };
+
     actions.loadHostLook = async () => {
         if (state.disposed || hostLookLoading) return;
         hostLookLoading = true;
@@ -349,6 +400,7 @@ module.exports = plugin.defineWindow((ctx) => {
             changed.Fire();
             return;
         }
+        const initialRead = !state.hostLookLoaded;
         state.hostLookLoaded = true;
         state.hostLookPath = res.path || state.hostLookPath;
         state.hostLookNote = "";
@@ -361,6 +413,10 @@ module.exports = plugin.defineWindow((ctx) => {
             }
         } else {
             queueHostLook(currentLook());
+        }
+        if (initialRead) {
+            if (!editors.wallpaperPath.Text()) setEditor("wallpaperPath", currentLook().bgPath);
+            if (state.wallOpacity) void actions.previewWall();
         }
         changed.Fire();
     };
@@ -426,6 +482,11 @@ module.exports = plugin.defineWindow((ctx) => {
     };
 
     actions.resetLook = () => {
+        actions.wallOpacity(0);
+        request++;
+        state.wallImage = null;
+        state.wallMessage = "";
+        setEditor("wallpaperPath", "");
         lookValue.Set({ ...lookMod.DEFAULT_LOOK });
         syncEditorsFromState();
         queueHostLook(lookMod.DEFAULT_LOOK);

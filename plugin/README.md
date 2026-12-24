@@ -126,29 +126,25 @@ commands, `/infinite-settings`), not in OpenCode's Settings page. All fork tabs 
 - **AGENTS.md**: Auto JB on/off, bundled and saved presets, instruction editor, save/reset/preset
   save/delete.
 
-## Wallpaper with stock OpenCode Rune 2.67.0
+## Wallpaper on Desktop and in Kitty
 
-The wallpaper is a host feature: OpenCode Rune paints the picture or video behind the window from
-its own look file. The plugin cannot paint behind the window itself, so it writes the host fields
-into that file and lets Rune read them:
+In Infinite settings → Personalize, enter an absolute PNG or JPEG path on the sidecar machine
+(up to 11 MiB), choose Save & preview and pick 10%, 20% or 35%. Off hides the image and keeps
+the preview. Clear also removes the shared path. Start with a small PNG. The sidecar must
+support GET /look/wallpaper-data. Keep the sidecar local and only choose non-sensitive images.
+The official Desktop overlay is above the text. Opacity starts at zero and is saved locally.
+The Infinite fork still reads its native wallpaper at startup. Leave the overlay off there.
 
-1. In **Settings -> Infinite -> Personalization** set the background path, interface opacity,
-   blur, fit and pause state. Each change is merged into
-   `%APPDATA%\rune-opencode\infinite\infinite-look.json` (stable channel
-   `%APPDATA%\rune-opencode.stable\infinite\infinite-look.json`); unknown keys are preserved and
-   values are clamped like the host's `load_look`.
-2. **Close and reopen OpenCode Rune.** Stock Rune reads the look file once at launch and has no
-   watcher, so the new background appears on the next start.
-3. Rune's own **Personalization** tab still applies its edits live. Do not touch those controls
-   between a plugin-side write and the restart: Rune saves its in-memory look on each of its own
-   edits and would overwrite the pending plugin values.
-4. Rune's own **Import** button preserves the background path the running window already has and
-   rewrites the look file, so it cannot apply a pending background path — restart for that.
-5. Official `ai.opencode.desktop` 2.6.6 has no native infinite wallpaper renderer. The file is
-   still written there, but nothing paints it.
+From the plugin directory with Node 18+, run `node src/wallpaper.mjs check` to resolve the
+shared PNG, or `node src/wallpaper.mjs kitty --shared` to open OpenCode in a new Kitty window.
+You can substitute an absolute PNG path for --shared. This requires kitty and opencode on PATH.
+Use a transparent TUI theme so the terminal background is visible. Closing the window discards
+the terminal overrides. No terminal configuration files are edited.
 
-An `/look` write returns the exact path in `path`, so the plugin panel shows which Rune profile
-it wrote.
+Manual check on official Linux Desktop 2.6.7: load the GUI with a working sidecar, save a PNG,
+check the preview, enable 20%, click the model selector, restart and verify persistence.
+Switch Off and Clear. Repeat with a missing file and check that the old overlay disappears.
+The visual smoke test used simulated sidecar responses. Live RPC and Kitty require separate checks.
 
 ## Sidecar control API (127.0.0.1:18130)
 
@@ -211,15 +207,7 @@ when the host instruction loader already includes the same file.
 
 ## Known limits of the plugin API
 
-- No window-backdrop hook in the plugin API, so the plugin writes the background image/video
-  path, opacity, blur, fit and pause state into OpenCode Rune's host look file
-  (`%APPDATA%\rune-opencode\infinite\infinite-look.json`, stable channel
-  `%APPDATA%\rune-opencode.stable\infinite\infinite-look.json`). Stock Rune 2.67.0 paints the
-  wallpaper from that file at launch only: apply a plugin-side edit by closing and reopening
-  Rune (Rune's own Personalization dialog edits live; its Import keeps the running window's
-  background and rewrites the file). Live plugin writes would need a watcher in the Rune host.
-  Official `ai.opencode.desktop` 2.6.6 has no native infinite wallpaper renderer, so the file is
-  written but not painted there.
+- Desktop exposes window.overlay but no native wallpaper layer. Video and blur require the fork.
 - `Theme` is read-only and there is no global zoom or host-window opacity setter: theme choice,
   zoom percent and native window opacity are stored/summarized rather than applied host-wide.
 - Token totals come from `opencode.db`; the per-IP bucket needs the fork host's SSE usage stream,

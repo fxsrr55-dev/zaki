@@ -468,6 +468,22 @@ function personalizationPage(view, env) {
     return ui.col({ key: "inf-tab-personalization", w: "full", gap: 22 }, [
         pageHead(ui, "inf-head-pers", "Personalize",
             "App-wide theme color via OpenCode's native themes."),
+        group(ui, "inf-wall", "Wallpaper · Desktop",
+            "Experimental overlay above the interface. Use a local PNG or JPEG up to 11 MiB.", [
+            block(ui, "inf-wall-content", [
+                field(ui, editors.wallpaperPath, "Absolute image path", { w: "full", label: "Wallpaper" }),
+                ui.row({ gap: 8 }, [
+                    button(ui, "wall-save", "Save & preview", { onPress: () => actions.saveWallpaper(readEditor(editors, "wallpaperPath").trim()) }),
+                    button(ui, "wall-clear", "Clear", { onPress: () => actions.saveWallpaper("") }),
+                ]),
+                ...(state.wallImage ? [ui.image({ src: state.wallImage.src, w: "full", h: 140, fit: "contain" })] : []),
+                ui.text(state.wallMessage || state.hostLookNote || "Choose an image and set the overlay opacity.", { size: 12 }),
+                ui.row({ gap: 8 }, [0, 10, 20, 35].map(n =>
+                    button(ui, "wall-opacity-" + n, n ? n + "%" : "Off", {
+                        pressed: state.wallOpacity === n, onPress: () => actions.wallOpacity(n),
+                    }))),
+            ]),
+        ]),
         group(ui, "inf-pers-theme", "Theme", "", [
             row(ui, "inf-pers-theme-cur", "Active OpenCode theme",
                 "Switch between built-in themes, 8 Infinite presets, or Infinite Custom in Settings -> Appearance -> Theme.",
