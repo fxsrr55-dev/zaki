@@ -326,12 +326,15 @@ module.exports = plugin.defineWindow((ctx) => {
 
     const wallpaper = Store.Value("infinite.wallpaper.opacity", 0);
     let request = 0;
-    state.wallOpacity = Number(wallpaper.Get()) || 0;
+    state.wallOpacity = Math.min(35, Math.max(0, Number(wallpaper.Get()) || 0));
     state.wallImage = null;
     state.wallMessage = "";
     require("./wallpaper").wallpaperSlot(ctx, ui, () => {
         changed.Version();
-        return state.wallOpacity && state.wallImage;
+        const image = state.wallImage;
+        const look = currentLook();
+        if (!state.wallOpacity || !image || image.path !== look.bgPath) return null;
+        return { ...image, fit: look.bgFit === "fit" ? "contain" : "cover" };
     });
 
     actions.wallOpacity = (value) => {
@@ -357,7 +360,7 @@ module.exports = plugin.defineWindow((ctx) => {
             if (!data || !data.ok || data.path !== path || !data.dataUrl) {
                 throw new Error(data?.message || "Check the saved path and sidecar.");
             }
-            state.wallImage = { src: data.dataUrl, opacity: state.wallOpacity / 100 };
+            state.wallImage = { path, src: data.dataUrl, opacity: state.wallOpacity / 100 };
             state.wallMessage = "Image loaded";
         } catch (error) {
             if (state.disposed || id !== request) return;
@@ -367,7 +370,7 @@ module.exports = plugin.defineWindow((ctx) => {
     };
     actions.saveWallpaper = (raw) => {
         const bgPath = lookMod.normalizeBgPath(raw);
-        if (raw && !bgPath) return toast("Use an absolute image path.", "error");
+        if (raw && (!bgPath || !/\.(png|jpe?g)$/i.test(bgPath))) return toast("Use an absolute PNG or JPEG path.", "error");
         if (!bgPath) actions.wallOpacity(0);
         actions.toggleLook({ bgPath });
         setEditor("wallpaperPath", bgPath);
@@ -470,9 +473,11 @@ module.exports = plugin.defineWindow((ctx) => {
             lookValue.Set(next);
             syncEditorsFromState();
             queueHostLook(next);
-            state.lookNote = "Look imported. Close and reopen OpenCode Rune to apply.";
+            setEditor("wallpaperPath", next.bgPath);
+            void actions.previewWall();
+            state.lookNote = "Imported locally. Check host save status.";
             state.lookNoteOk = true;
-            toast("Look imported. Restart OpenCode Rune to apply.");
+            toast("Imported locally.");
         } catch (error) {
             state.lookNote = `Import failed: ${String(error && error.message ? error.message : error)}`;
             state.lookNoteOk = false;
@@ -561,14 +566,20 @@ module.exports = plugin.defineWindow((ctx) => {
         return next;
     };
 
+    let tokenSequence = 0;
     actions.loadTokens = async () => {
+        const sequence = ++tokenSequence;
         if (state.disposed) return;
         const res = await api.tokens().catch(() => null);
-        if (state.disposed) return;
-        if (res && res.ok) {
+        if (state.disposed || sequence !== tokenSequence) return;
+        const total = res?.allTime?.total;
+        state.tokensStale = !res?.ok || !Number.isSafeInteger(total) || total < 0;
+        if (!state.tokensStale) {
+            if (state.tokenBase == null || total < state.tokens?.allTime?.total)
+                state.tokenBase = total;
             state.tokens = res;
-            changed.Fire();
         }
+        changed.Fire();
     };
 
     actions.loadHistory = async () => {

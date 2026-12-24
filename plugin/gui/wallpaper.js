@@ -8,7 +8,7 @@ function wallpaperSlot(ctx, ui, getImage) {
             return ui.image({
                 key: "infinite-wallpaper",
                 src: image.src, w: props.width || "full", h: props.height || "full",
-                fit: "cover", opacity: image.opacity, preview: false,
+                fit: image.fit || "cover", opacity: image.opacity, preview: false,
             });
         },
     });

@@ -467,7 +467,7 @@ function personalizationPage(view, env) {
 
     return ui.col({ key: "inf-tab-personalization", w: "full", gap: 22 }, [
         pageHead(ui, "inf-head-pers", "Personalize",
-            "App-wide theme color via OpenCode's native themes."),
+            "Wallpaper and native theme colors."),
         group(ui, "inf-wall", "Wallpaper · Desktop",
             "Experimental overlay above the interface. Use a local PNG or JPEG up to 11 MiB.", [
             block(ui, "inf-wall-content", [
@@ -476,8 +476,12 @@ function personalizationPage(view, env) {
                     button(ui, "wall-save", "Save & preview", { onPress: () => actions.saveWallpaper(readEditor(editors, "wallpaperPath").trim()) }),
                     button(ui, "wall-clear", "Clear", { onPress: () => actions.saveWallpaper("") }),
                 ]),
-                ...(state.wallImage ? [ui.image({ src: state.wallImage.src, w: "full", h: 140, fit: "contain" })] : []),
-                ui.text(state.wallMessage || state.hostLookNote || "Choose an image and set the overlay opacity.", { size: 12 }),
+                ...(state.wallImage ? [ui.image({ src: state.wallImage.src, w: "full", h: 140, fit: look.bgFit === "fit" ? "contain" : "cover" })] : []),
+                ui.text(state.hostLookOk === false ? state.hostLookNote : state.wallMessage || state.hostLookNote || "Choose an image and set the overlay opacity.", { size: 12 }),
+                ui.row({ gap: 8 }, ["fill", "fit"].map(mode =>
+                    button(ui, "wall-scale-" + mode, mode === "fill" ? "Cover" : "Fit", {
+                        pressed: look.bgFit === mode, onPress: () => actions.toggleLook({ bgFit: mode }),
+                    }))),
                 ui.row({ gap: 8 }, [0, 10, 20, 35].map(n =>
                     button(ui, "wall-opacity-" + n, n ? n + "%" : "Off", {
                         pressed: state.wallOpacity === n, onPress: () => actions.wallOpacity(n),

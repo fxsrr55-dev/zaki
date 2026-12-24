@@ -488,6 +488,11 @@ function renderTokens(view, env) {
                 help: "The fork resets the IP bucket when the exit IP changes; the sidecar follows the same rule.",
             }),
         ]),
+        state.tokensStale ? ui.text("Refresh failed. Displayed counts may be out of date.", { size: 12 }) : null,
+        t && state.tokenBase != null ? ui.text(
+            "Since first sample or counter reset: " + tokenExact(t.allTime.total - state.tokenBase)
+            + " tokens across tracked activity. This is not the provider's remaining quota.",
+            { size: 12, wrap: true }) : null,
         t
             ? ui.col({ key: "inf-tokens-grid", w: "full", cols: 2, gap: 8 }, tiles)
             : tiles[0],
